@@ -154,7 +154,7 @@ def test_reads_hand_edits_leniently(text: str, lists: Lists) -> None:
         ("# Active\n- a\n  home: quick\n  - [ ] step\n", 4, "a quick item can't have steps"),
         ("# Parked\n-   \n", 2, "a task needs a title"),
         ("# Parked\n* a\n", 2, "glance can't read this line"),
-        ("# Focus\n- a\n- b\n- c\n", 4, "focus holds at most 2"),
+        (f"# Focus\n{'- a\n' * 9}", 10, "focus holds at most 8"),
         ("# Focus\n- a\n  left off: x\n", 3, "a focus can't have a note"),
         ("# Parked\n- *\n", 2, "a task needs a title"),
         ("# Parked\n- ~5m *\n", 2, "a task needs a title"),

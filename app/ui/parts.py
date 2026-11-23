@@ -146,7 +146,7 @@ class ActiveCard(QFrame):
 
 
 class FocusCard(QFrame):
-    """The one or two things the work is for, numbered the way `unfocus` counts. Hidden while
+    """The few things the work is for, numbered the way `unfocus` counts. Hidden while
     there are none."""
 
     def __init__(self) -> None:

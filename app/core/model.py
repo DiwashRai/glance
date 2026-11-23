@@ -2,7 +2,7 @@
 
 Bad states can't be written down: Active is a task or idle, and a parked task is queued (added
 and never started), left off (with an optional "where I left off" note) or waiting on something.
-Focus is one or two things the work is for, kept in view as a reminder: never made active, only
+Focus is the few things the work is for, kept in view as a reminder: never made active, only
 added and removed. Quick holds small next actions, smallest first. The plan is today's blocks of
 set-aside time.
 """
@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Literal
 
-FOCUS_SLOTS = 2
+FOCUS_SLOTS = 8  # more than is ever wanted: each goal takes a row from the queue under it
 # A rough size at the end of a title: ~3m, ~1h. On its own (`~5m`) it leaves an empty title.
 SIZE = re.compile(r"(?:\A|\s+)~([1-9][0-9]{0,3})([mh])\Z")
 STAR = "*"  # a lone word at the end of a task's line: the task is starred

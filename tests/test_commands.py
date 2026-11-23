@@ -253,7 +253,11 @@ TWINS = Lists(Idle(), (ParkedTask(Task("same"), LeftOff()), ParkedTask(Task("sam
         (DAY, "s 0", "there's no 0 in the queue"),
         (DAY, "quick", "quick what? for example: quick merge 1129 ~3m"),
         (DAY, "focus", "focus on what?"),
-        (FOCUSED, "focus a third", "focus is full: unfocus one first, by number or name"),
+        (
+            Lists(focus=tuple("abcdefgh")),
+            "focus a ninth",
+            "focus is full: unfocus one first, by number or name",
+        ),
         (FOCUSED, "focus Migrate the build", "already focusing on Migrate the build"),
         (FOCUSED, "unfocus", "unfocus which? its number or name"),
         (Lists(), "step a", "nothing is active"),

@@ -21,7 +21,7 @@ EXAMPLES = (
     ("finish", "finish the active task, steps or not"),
     ("quick merge 1129 ~3m", "add to Quick; the size is optional"),
     ("done q1", "tick off Quick q1 without starting it"),
-    ("focus ship the release", "add a Focus goal (two at most)"),
+    ("focus ship the release", "add a Focus goal (a few at most)"),
     ("unfocus 1", "take Focus 1 off"),
     ("unblock 1", "take today's block 1 off"),
     ("rm 2", "take a row off the queue, Focus or Quick: 1, f1 or q1"),
@@ -32,7 +32,7 @@ EXAMPLES = (
 SKILL = """\
 glance: the owner's working memory
 
-glance holds what the owner is on now and next: one Active task, one or two Focus goals, Parked
+glance holds what the owner is on now and next: one Active task, a few Focus goals, Parked
 tasks (the queue), Quick small things and today's time blocks. Keep it small: everything else
 lives elsewhere.
 
