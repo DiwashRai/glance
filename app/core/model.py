@@ -232,7 +232,7 @@ EventKind = Literal[
     "waiting",
     "resumed",
     "finished",
-    "crossed",  # a Quick item ticked off without starting it
+    "crossed",  # a queue row or Quick item finished without starting it
     "removed",  # a Parked or Quick item taken off its card, not done
     "focused",
     "unfocused",
@@ -291,7 +291,7 @@ class CommandWords:
     park: tuple[str, ...] = ("park", "pause", "shelve", "defer")
     wait: tuple[str, ...] = ("wait",)
     switch: tuple[str, ...] = ("switch", "s", "do")
-    done: tuple[str, ...] = ("done", "d")
+    done: tuple[str, ...] = ("done", "x", "tick")  # no `d`: a slip from `do`, which starts a row
     focus: tuple[str, ...] = ("focus",)
     unfocus: tuple[str, ...] = ("unfocus",)
     quick: tuple[str, ...] = ("quick", "q")

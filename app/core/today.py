@@ -73,7 +73,7 @@ def logged(history: Log, events: Sequence[Event]) -> Log:
 
 
 def worked(events: Sequence[Event], now: datetime, active: str) -> tuple[Span, ...]:
-    """Each start runs until the next start or stop. Ticking off a Quick item (`crossed`) or
+    """Each start runs until the next start or stop. Finishing a queue or Quick row (`crossed`) or
     removing a row (`removed`) is neither: Active carries on. The last start, if nothing stopped
     it, is still going only while it's the active task (`active`, its title as written, or ""
     when nothing is): if tasks.md was edited by hand, when it stopped isn't known, so it's left

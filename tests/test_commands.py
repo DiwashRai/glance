@@ -77,7 +77,9 @@ def applied(lists: Lists, text: str) -> Applied:
         ("wait CI run", Park(Waiting("CI run"))),
         ("s 1129", Switch("1129")),
         ("do 2", Switch("2")),
-        ("d", Done()),
+        ("x", Done()),
+        ("tick 2", Done("2")),
+        ("d", Typed("d")),  # not a word for done: too close to `do`
         ("done 1129", Done("1129")),
         ("new\tfix  the   build ", New("fix the build")),
         ("Focus fix the vulnerabilities", Focus("fix the vulnerabilities")),
@@ -246,7 +248,9 @@ TWINS = Lists(Idle(), (ParkedTask(Task("same"), LeftOff()), ParkedTask(Task("sam
         (DAY, "s q0000001", "there's no q0000001 in quick"),
         (DAY, "quick ~5m", "quick what? for example: quick merge 1129 ~3m"),
         (TWINS, "s same", "'same' matches 2: 1 same, 2 same"),
-        (DAY, "done 1129", "done ticks the current step; done q<number> ticks off a quick item"),
+        (DAY, "done tidy", "done ticks the current step; done 2 or done q2 finishes a row"),
+        (FOCUSED, "done f1", "done ticks the current step; done 2 or done q2 finishes a row"),
+        (DAY, "done 1129", "there's no 1129 in the queue"),
         (DAY, "done q1", "there's no q1 in quick"),
         (DAY, "s q1", "there's no q1 in quick"),
         (DAY, "s 3", "there's no 3 in the queue"),
@@ -293,6 +297,15 @@ def test_done_ticks_off_a_quick_item_without_making_it_active() -> None:
     assert result.events == (Event(NOW, "crossed", "merge 1129"),)
 
 
+def test_done_finishes_a_queue_row_without_making_it_active() -> None:
+    stepped = ParkedTask(Task("bump deps", steps=(Step("a", "done"), Step("b"))), Queued())
+    result = applied(Lists(ACTIVE, (WAITING, stepped)), "x 2")
+    assert result.lists == Lists(ACTIVE, (WAITING,))
+    # Crossed, not finished: the active task carries on. Its open step goes with it, and is said.
+    assert result.events == (Event(NOW, "crossed", "bump deps", "1 step not done"),)
+    assert result.message == "finished bump deps · 1 step not done"
+
+
 @pytest.mark.parametrize(
     ("text", "left", "event", "said"),
     [
@@ -312,10 +325,18 @@ def test_rm_takes_a_row_off_its_card_and_leaves_the_rest(
 
 @pytest.mark.parametrize(
     ("text", "note"),
-    [("rm 2", "removes tidy logging config"), ("rm q9", "there's no q9 in quick")],
+    [
+        ("rm 2", "removes tidy logging config"),
+        ("rm q9", "there's no q9 in quick"),
+        ("x 2", "finishes tidy logging config"),
+        ("tick q1", "finishes merge 1129"),
+        ("x 9", "there's no 9 in the queue"),
+        ("done", ""),  # the active task: nothing to pick wrongly
+    ],
 )
-def test_rm_says_what_it_would_remove_before_enter(text: str, note: str) -> None:
-    assert preview(text, WORDS, QUICK_DAY, NOW) == Preview(((0, 2),), note)
+def test_rm_and_done_say_what_they_would_take_off_before_enter(text: str, note: str) -> None:
+    word = (0, len(text.split()[0]))
+    assert preview(text, WORDS, QUICK_DAY, NOW) == Preview((word,), note)
 
 
 def test_a_quick_item_switched_to_goes_back_to_quick_unless_it_gains_a_note() -> None:

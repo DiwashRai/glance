@@ -8,7 +8,7 @@
 # park = ["park", "pause", "shelve", "defer"]
 # wait = ["wait"]
 # switch = ["switch", "s", "do"]
-# done = ["done", "d"]
+# done = ["done", "x", "tick"]
 # focus = ["focus"]
 # unfocus = ["unfocus"]
 # quick = ["quick", "q"]

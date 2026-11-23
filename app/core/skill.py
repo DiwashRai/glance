@@ -20,6 +20,7 @@ EXAMPLES = (
     ("skip", "skip the current step"),
     ("finish", "finish the active task, steps or not"),
     ("quick merge 1129 ~3m", "add to Quick; the size is optional"),
+    ("done 2", "finish queue row 2 without starting it, whatever its steps"),
     ("done q1", "tick off Quick q1 without starting it"),
     ("focus ship the release", "add a Focus goal (a few at most)"),
     ("unfocus 1", "take Focus 1 off"),

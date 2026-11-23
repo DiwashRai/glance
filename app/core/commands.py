@@ -61,7 +61,7 @@ class Switch:
 
 @dataclass(frozen=True)
 class Done:
-    query: str = ""  # a Quick item to tick off; empty finishes the active task
+    query: str = ""  # a queue or Quick row to finish (3, q2); empty is the active task
 
 
 @dataclass(frozen=True)
@@ -196,7 +196,8 @@ def parse_command(text: str, words: CommandWords) -> Command | Ask:
 def preview(text: str, words: CommandWords, lists: Lists, now: datetime) -> Preview:
     """A command word is marked, so a task that starts with one (`wait for Sam`) is seen to be
     the command before it runs. A block's time, length and `!` are marked, with what it cuts, a
-    task's star is marked, and `rm` says what it would remove, as that can't be undone."""
+    task's star is marked, and `rm` and `done` on a row say what they would take off, as that
+    can't be undone."""
     word = tuple(found.span() for found in blocks.WORD.finditer(text))[:1]
     match parse_command(text, words):
         case Ask():
@@ -204,15 +205,22 @@ def preview(text: str, words: CommandWords, lists: Lists, now: datetime) -> Prev
         case Typed():
             return _preview_block(lists, text, now)
         case Remove() as remove:
-            match apply(lists, remove, now):
-                case Applied(events=events):
-                    return Preview(word, f"removes {events[0].title}")
-                case Rejected(reason=reason):
-                    return Preview(word, reason)
+            return Preview(word, _row_note(lists, remove, "removes", now))
+        case Done(query=query) as done if query:
+            return Preview(word, _row_note(lists, done, "finishes", now))
         case New() | Star():
             return Preview((*word, *_star_marks(text)))
         case _:
             return Preview(word)
+
+
+def _row_note(lists: Lists, command: Remove | Done, does: str, now: datetime) -> str:
+    """`removes tidy logging config`, or why it can't."""
+    match apply(lists, command, now):
+        case Applied(events=events):
+            return f"{does} {events[0].title}"
+        case Rejected(reason=reason):
+            return reason
 
 
 def _star_marks(text: str) -> tuple[tuple[int, int], ...]:
@@ -344,10 +352,14 @@ def _done(lists: Lists, query: str, now: datetime) -> Applied | Rejected:
 
 
 def _finish(lists: Lists, task: Task, now: datetime) -> Applied:
+    return _finished(replace(lists, active=Idle()), task, "finished", now)
+
+
+def _finished(lists: Lists, task: Task, kind: EventKind, now: datetime) -> Applied:
+    """`lists` has the task taken out. What was left of its steps is said, and logged."""
     leftover = steps.leftover(task)
-    finished = Event(now, "finished", task.title, ", ".join(leftover))
-    said = " · ".join((f"finished {shown(task)}", *leftover))
-    return Applied(replace(lists, active=Idle()), (finished,), said)
+    event = Event(now, kind, task.title, ", ".join(leftover))
+    return Applied(lists, (event,), " · ".join((f"finished {shown(task)}", *leftover)))
 
 
 def _step_command(lists: Lists, command: StepCommand, now: datetime) -> Applied | Rejected:
@@ -411,6 +423,39 @@ def _remove(lists: Lists, row: str, now: datetime) -> Applied | Rejected:
     card, digits = found[1].lower(), found[2]
     if card == "f":
         return _unfocus(lists, digits, now)
+    match _take(lists, card, digits):
+        case Rejected() as rejected:
+            return rejected
+        case _Taken(lists=kept, task=task, card=name):
+            removed = Event(now, "removed", task.title, f"from {name}")
+            return Applied(kept, (removed,), f"removed {shown(task)} from {name}")
+
+
+def _tick(lists: Lists, query: str, now: datetime) -> Applied | Rejected:
+    """`done 3` finishes a queue row and `done q2` ticks a Quick item off, without making either
+    active first. Only by its row: it can't be undone, so glance never guesses one from a name.
+    A queue row is finished whatever its steps, as `finish` does."""
+    found = CARD_ROW.fullmatch(query)
+    if not found or found[1].lower() == "f":
+        return Rejected("done ticks the current step; done 2 or done q2 finishes a row")
+    match _take(lists, found[1].lower(), found[2]):
+        case Rejected() as rejected:
+            return rejected
+        case _Taken(lists=kept, task=task):
+            return _finished(kept, task, "crossed", now)  # not "finished": Active carries on
+
+
+@dataclass(frozen=True)
+class _Taken:
+    """A row taken off the queue or Quick: the lists without it, its task, and its card's name."""
+
+    lists: Lists
+    task: Task
+    card: str
+
+
+def _take(lists: Lists, card: str, digits: str) -> _Taken | Rejected:
+    """`card` is "" for the queue and "q" for Quick, as the row is typed."""
     queue = not card
     tasks = tuple(item.task for item in lists.parked) if queue else lists.quick
     name = "the queue" if queue else "quick"
@@ -423,24 +468,7 @@ def _remove(lists: Lists, row: str, now: datetime) -> Applied | Rejected:
                 if queue
                 else replace(lists, quick=_without(lists.quick, index))
             )
-            task = tasks[index]
-            removed = Event(now, "removed", task.title, f"from {name}")
-            return Applied(kept, (removed,), f"removed {shown(task)} from {name}")
-
-
-def _tick(lists: Lists, query: str, now: datetime) -> Applied | Rejected:
-    """`done q2` ticks a Quick item off without making it active first. Only by its row: a tick
-    can't be undone, so glance never guesses one from a name."""
-    if not QUICK_ROW.fullmatch(query):
-        return Rejected("done ticks the current step; done q<number> ticks off a quick item")
-    match _quick_row(query, lists.quick):
-        case Rejected() as rejected:
-            return rejected
-        case _Picked(index=index):
-            task = lists.quick[index]
-            ticked = replace(lists, quick=_without(lists.quick, index))
-            crossed = Event(now, "crossed", task.title)  # not "finished": Active carries on
-            return Applied(ticked, (crossed,), f"finished {shown(task)}")
+            return _Taken(kept, tasks[index], name)
 
 
 def _quick(lists: Lists, text: str, now: datetime) -> Applied | Rejected:

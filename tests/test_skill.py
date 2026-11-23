@@ -40,6 +40,7 @@ SAID = {
     "skip": "skipped: read the trace",
     "finish": "finished fix the build",
     "quick merge 1129 ~3m": "added merge 1129 ~3m to quick",
+    "done 2": "finished write the docs ~30m",
     "done q1": "finished merge 1129",
     "focus ship the release": "focusing on ship the release",
     "unfocus 1": "unfocused fix the vulnerabilities",

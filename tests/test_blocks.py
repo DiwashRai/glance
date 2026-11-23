@@ -80,7 +80,7 @@ def test_a_block_is_planned_not_started() -> None:
 
 # Anything that doesn't end exactly like a block is a task: nothing turns blue, which says so
 @pytest.mark.parametrize(
-    "text", ["call dentist 3pm", "lunch for 1h", "deep work 2pm for 1.5h", "x 25pm for 1h"]
+    "text", ["call dentist 3pm", "lunch for 1h", "deep work 2pm for 1.5h", "call 25pm for 1h"]
 )
 def test_without_a_time_and_a_length_its_a_task(text: str) -> None:
     assert applied(Lists(), text).lists == Lists(parked=(ParkedTask(Task(text), Queued()),))
@@ -134,7 +134,7 @@ def test_a_block_on_a_stale_plan_starts_todays() -> None:
     ("text", "reason"),
     [
         ("! 2pm for 1h", "what's the block for?"),
-        ("x 9 for 3h", "from 21:00, that runs past midnight"),
+        ("call 9 for 3h", "from 21:00, that runs past midnight"),
         ("call 6pm for 1h", "run must happen: unblock it first"),
     ],
 )
