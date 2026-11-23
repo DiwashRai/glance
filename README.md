@@ -2,8 +2,9 @@
 
 ## summary
 
-A way to stay deeply focused on one task while still being able to _glance_ at what else is waiting on you (emails, code
-reviews, Jira), without context switching to email clients, browsers and so on. `docs/vision.md` says where it's going.
+A way to stay deeply focused on one task while still being able to _glance_ at what else is waiting
+on you (emails, code reviews, Jira), without context switching to email clients, browsers and so on.
+`docs/vision.md` says where it's going.
 
 Instructions are for Windows at the moment.
 
@@ -11,13 +12,14 @@ Instructions are for Windows at the moment.
 
 Glance has two parts:
 
-- **The HUD:** the counts on the taskbar, just left of the tray (unread mail, reviews, tickets): in a box, or
-  tray-native with each number in a badge on its icon. A number turns orange when it's high and red when very high; a
-  count of 0 shows its icon alone. A yellow dot goes first while a message waits for you. Click it to open the overlay;
-  right-click it (or the tray icon) to pick the look, and a light or dark theme or the system default.
-- **The overlay:** press Ctrl+Space anywhere to open it, type a command, Enter to run it, Esc to hide it. Hold
-  Ctrl+Space instead to peek: it shows while you hold, without taking the focus, and hides when you let go. Glance lives
-  in the tray; right-click the orange dot to quit.
+- **The HUD:** the counts on the taskbar, just left of the tray (unread mail, reviews, tickets): in
+  a box, or tray-native with each number in a badge on its icon. A number turns orange when it's
+  high and red when very high; a count of 0 shows its icon alone. A yellow dot goes first while a
+  message waits for you. Click it to open the overlay; right-click it (or the tray icon) to pick the
+  look, and a light or dark theme or the system default.
+- **The overlay:** press Ctrl+Space anywhere to open it, type a command, Enter to run it, Esc to
+  hide it. Hold Ctrl+Space instead to peek: it shows while you hold, without taking the focus, and
+  hides when you let go. Glance lives in the tray; right-click the orange dot to quit.
 
 | Command                                       | Does                                                                                                                                                                                                                                                                                                                |
 | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -38,21 +40,21 @@ Glance has two parts:
 | `star` / `star 3` / `star <title>`            | Star the active task, or queue row 3, which moves to the top. Words add a new starred task                                                                                                                                                                                                                          |
 | `unstar` / `unstar 3`                         | Take the star off the active task or queue row 3                                                                                                                                                                                                                                                                    |
 
-As you type, the words glance picked up turn blue (a block's time and length, or a command word), and a note on the
-right says which blocks a new one cuts back. No blue means it'll be a task.
+As you type, the words glance picked up turn blue (a block's time and length, or a command word),
+and a note on the right says which blocks a new one cuts back. No blue means it'll be a task.
 
-**Talking to chief.** A line starting with a space is typed into your `chief` agent's herdr pane, as if you'd typed it
-there, marked `[via glance]`. The `›` and chief's name turn yellow, or the note says in red that it isn't running (your
-text stays to send again). Replies are in its pane.
+**Talking to chief.** A line starting with a space is typed into your `chief` agent's herdr pane, as
+if you'd typed it there, marked `[via glance]`. The `›` and chief's name turn yellow, or the note
+says in red that it isn't running (your text stays to send again). Replies are in its pane.
 
-**From the command line.** `glance` prints your lists, numbered the way commands count them, and `glance '<line>'` runs
-a line as if you'd typed it into the overlay: `glance 'quick reply to Sam'` (single quotes, so PowerShell leaves `$`
-alone). It's how your agents change your lists (`glance --skill` tells them how), so their changes are checked and
-logged like yours. The overlay shows the change when it next opens. Install it once, from the glance folder:
-`uv tool install -e .`
+**From the command line.** `glance` prints your lists, numbered the way commands count them, and
+`glance '<line>'` runs a line as if you'd typed it into the overlay: `glance 'quick reply to Sam'`
+(single quotes, so PowerShell leaves `$` alone). It's how your agents change your lists
+(`glance --skill` tells them how), so their changes are checked and logged like yours. The overlay
+shows the change when it next opens. Install it once, from the glance folder: `uv tool install -e .`
 
-Your lists live in `%LOCALAPPDATA%\glance\tasks.md`, plain Markdown you can edit by hand, and what happened is logged to
-`events.log` next to it.
+Your lists live in `%LOCALAPPDATA%\glance\tasks.md`, plain Markdown you can edit by hand, and what
+happened is logged to `events.log` next to it.
 
 ## Setting it up
 
@@ -62,20 +64,21 @@ You need [uv](https://docs.astral.sh/uv/). Then:
 scripts\run_glance.cmd
 ```
 
-It installs or updates glance's dependencies, collects the counts once, and starts glance. glance refuses to run a
-second copy, so starting it twice is harmless.
+It installs or updates glance's dependencies, collects the counts once, and starts glance. glance
+refuses to run a second copy, so starting it twice is harmless.
 
-**Settings.** Keep tracked defaults in `config.toml` and your own settings in `config.local.toml`, which git ignores, so
-your tokens don't block `git pull`. Glance and the collector use `config.local.toml` if it exists, else `config.toml`.
+**Settings.** Keep tracked defaults in `config.toml` and your own settings in `config.local.toml`,
+which git ignores, so your tokens don't block `git pull`. Glance and the collector use
+`config.local.toml` if it exists, else `config.toml`.
 
 - `[glance]`: glance's own settings, all optional (see `config.toml`).
-- `[updater]`, `[providers]` and `[[entries]]`: where the counts come from. Each entry's `icon` can be `mail`, `todo`,
-  `jira` or `pr` for an outline icon, or any text, such as a Nerd Font glyph.
+- `[updater]`, `[providers]` and `[[entries]]`: where the counts come from. Each entry's `icon` can
+  be `mail`, `todo`, `jira` or `pr` for an outline icon, or any text, such as a Nerd Font glyph.
 
-**The counts.** `update_status.py` (the collector) asks each provider for its count and writes them to
-`[updater].output_path`, which the HUD reads. It runs once and exits, so schedule `scripts\update_status.vbs` (it runs
-`update_status.cmd` with no window) to keep the counts fresh. Run `scripts\update_status.cmd --dry-run` to see what it
-would write.
+**The counts.** `update_status.py` (the collector) asks each provider for its count and writes them
+to `[updater].output_path`, which the HUD reads. It runs once and exits, so schedule
+`scripts\update_status.vbs` (it runs `update_status.cmd` with no window) to keep the counts fresh.
+Run `scripts\update_status.cmd --dry-run` to see what it would write.
 
 **Start at login,** with Task Scheduler:
 
