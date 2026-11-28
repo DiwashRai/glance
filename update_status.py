@@ -13,6 +13,7 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
+from app.provider_config import is_provider_enabled
 from app.providers.registry import provider_registry
 from app.status_format import format_status_payload
 from app.types import CountsRow, ProviderContext, StatusFile, TomlTable
@@ -259,6 +260,10 @@ def run_request(
 def build_status_rows(config: AppTomlConfig) -> list[CountsRow]:
     rows: list[CountsRow] = []
     for entry in config.entries:
+        if not is_provider_enabled(config.providers.get(entry.provider, {})):
+            logger.info("Skipping disabled provider '%s' for '%s'", entry.provider, entry.label)
+            continue
+
         provider_start = time.perf_counter()
         logger.info("Starting provider '%s' for '%s'", entry.provider, entry.label)
         try:

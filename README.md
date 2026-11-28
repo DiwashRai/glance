@@ -32,6 +32,18 @@ To refresh counts with the same local config:
 scripts\update_status.cmd
 ```
 
+### Provider settings
+Right-click the overlay and choose **Provider settings...** to enable, disable, add or remove
+providers and edit their settings and counts without touching the TOML. You can also open the
+dialog on its own (useful with `click_through = true`):
+
+```bat
+pythonw.exe "C:\path\to\glance.py" --settings --config "C:\path\to\config.local.toml"
+```
+
+Saving rewrites the config file, so comments in it are not kept. A provider saved as
+`enabled = false` is skipped by the updater on its next run.
+
 If you prefer to run the Python entry points directly, they now look for `config.local.toml`
 first and fall back to `config.toml`.
 

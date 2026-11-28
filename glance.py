@@ -4,7 +4,7 @@ import json
 import os
 import sys
 import tkinter as tk
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
@@ -14,7 +14,10 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
+from app.providers.registry import provider_registry
+from app.settings_dialog import ProviderSettingsDialog
 from app.types import CountsRow, MonitorMode, MonitorSelection, RenderMethod, StatusFile
+from update_status import parse_toml_config
 
 DEFAULT_CONFIG_PATH = "config.local.toml"
 ALL_CLEAR_TEXT = "✓ clear"
@@ -66,6 +69,7 @@ class CliArgs:
     config: Path
     path: Path | None = None
     poll: int | None = None
+    settings: bool = False
 
 
 def parse_cli_args(argv: Sequence[str] | None = None) -> CliArgs:
@@ -73,27 +77,57 @@ def parse_cli_args(argv: Sequence[str] | None = None) -> CliArgs:
     parser.add_argument("--config", default=DEFAULT_CONFIG_PATH, type=Path)
     parser.add_argument("-p", "--path", type=Path)
     parser.add_argument("-i", "--poll", type=int)
+    parser.add_argument(
+        "--settings", action="store_true", help="Open the provider settings dialog and exit."
+    )
     ns = parser.parse_args(argv)
-    return CliArgs(config=ns.config, path=ns.path, poll=ns.poll)
+    return CliArgs(config=ns.config, path=ns.path, poll=ns.poll, settings=ns.settings)
 
 
 def main():
     try:
-        config = load_app_config(parse_cli_args())
-        GlanceApp(config).run()
+        cli_args = parse_cli_args()
+        if cli_args.settings:
+            run_settings_dialog(cli_args.config)
+            return
+        config = load_app_config(cli_args)
+        GlanceApp(config, cli_args.config).run()
     except Exception as exc:
         print(exc)
         raise SystemExit(1) from exc
 
 
+def run_settings_dialog(config_path: Path) -> None:
+    root = tk.Tk()
+    root.withdraw()
+    open_settings_dialog(root, config_path, on_close=root.destroy)
+    root.mainloop()
+
+
+def open_settings_dialog(
+    master: tk.Misc, config_path: Path, on_close: Callable[[], None] | None = None
+) -> ProviderSettingsDialog:
+    return ProviderSettingsDialog(
+        master,
+        config_path,
+        provider_registry.names(),
+        validate=parse_toml_config,
+        on_close=on_close,
+    )
+
+
 class GlanceApp:
-    def __init__(self, config: AppConfig) -> None:
+    def __init__(self, config: AppConfig, config_path: Path) -> None:
         self.config: AppConfig = config
+        self.config_path = config_path
         self.mtime = None
+        self.settings_dialog: ProviderSettingsDialog | None = None
         self.root = tk.Tk()
         self.root.withdraw()
         monitors = select_monitor_rects(get_monitor_rects(), config.monitors)
-        self.windows = [GlanceWindow(self.root, config, monitor) for monitor in monitors]
+        self.windows = [
+            GlanceWindow(self.root, config, monitor, self.show_settings) for monitor in monitors
+        ]
 
     def run(self) -> None:
         self.refresh_status()
@@ -117,6 +151,12 @@ class GlanceApp:
             window.root.lift()  # pyright: ignore [reportUnknownMemberType]
 
         self.root.after(self.config.poll * MS_PER_SECOND, self.refresh_status)
+
+    def show_settings(self) -> None:
+        if self.settings_dialog is not None and self.settings_dialog.root.winfo_exists():
+            self.settings_dialog.root.lift()  # pyright: ignore [reportUnknownMemberType]
+            return
+        self.settings_dialog = open_settings_dialog(self.root, self.config_path)
 
     def update_windows(self, render_method: RenderMethod, *args: object) -> None:
         for window in self.windows:
@@ -144,7 +184,13 @@ class GlanceApp:
 
 
 class GlanceWindow:
-    def __init__(self, app_root: tk.Tk, config: AppConfig, monitor: MonitorRect) -> None:
+    def __init__(
+        self,
+        app_root: tk.Tk,
+        config: AppConfig,
+        monitor: MonitorRect,
+        on_settings: Callable[[], None],
+    ) -> None:
         self.config = config
         self.monitor = monitor
         self.font: tuple[str, int] = (config.font, config.font_size)
@@ -160,7 +206,10 @@ class GlanceWindow:
         self.row.pack()
         self.root.bind("<Button-1>", self.start_drag)
         self.root.bind("<B1-Motion>", self.drag)
-        self.root.bind("<Button-3>", lambda _event: app_root.destroy())
+        self.menu = tk.Menu(self.root, tearoff=False)
+        self.menu.add_command(label="Provider settings...", command=on_settings)
+        self.menu.add_command(label="Quit", command=app_root.destroy)
+        self.root.bind("<Button-3>", self.show_menu)
         self.place()
         if config.click_through:
             self.set_click_through()
@@ -211,6 +260,9 @@ class GlanceWindow:
             )
         except Exception:
             pass
+
+    def show_menu(self, event: tk.Event) -> None:
+        self.menu.tk_popup(event.x_root, event.y_root)
 
     def start_drag(self, event: tk.Event) -> None:
         self.drag_x = event.x_root
