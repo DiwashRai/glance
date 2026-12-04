@@ -1,5 +1,5 @@
 
-# glance v2. Every key has a default, so this table can stay empty.
+# glance. Every key has a default, so this table can stay empty.
 [glance]
 # data_folder = ""          # empty: %LOCALAPPDATA%\glance (tasks.md, events.log, glance.log)
 
