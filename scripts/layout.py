@@ -26,6 +26,7 @@ IMPURE_HINT = "if the file's job is I/O, name it to match a pattern in impure un
 IO_MODULES = {
     "httpx", "requests", "aiohttp", "urllib", "urllib3", "fastmcp", "mcp", "sqlite3",
     "subprocess", "socket",
+    "PySide6", "tkinter", "ctypes", "http", "os",  # glance: what import-linter kept out of core
 }  # fmt: skip
 PURE_SUBMODULES = ("urllib.parse",)  # string handling inside an I/O package
 RANDOM_MODULES = {"random", "secrets"}
