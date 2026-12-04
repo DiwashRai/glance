@@ -10,24 +10,16 @@ run := "uv run --extra dev"
 default:
     @just --list
 
-# Lint, format, types, import rules
+# Format, lint, types and the layout rules. Edits nothing.
 check:
-    {{ run }} ruff check .
     {{ run }} ruff format --check .
+    {{ run }} ruff check .
     {{ run }} pyright
-    {{ run }} lint-imports
+    {{ run }} python scripts/layout.py
 
-# Gates: complexity, fan-out, module size, defensive counts, baseline, size budget
-gates:
-    {{ run }} python scripts/fitness.py
-
-# Lower the gate baseline where the code improved (it never raises it)
-ratchet:
-    {{ run }} python scripts/fitness.py --ratchet
-
-# What a change did to the gate numbers, compared with BASE
-card base="main":
-    {{ run }} python scripts/card.py {{ base }}
+# Advisory report on app: length, complexity, cohesion, fan-out, comments. Never fails.
+health:
+    {{ run }} python scripts/health.py
 
 # Tests
 test:

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import msgspec
 
-from app.types import CountsRow, NonEmpty, Table
+from app.config import CountsRow, NonEmpty, Table
 
 
 class _Config(msgspec.Struct):

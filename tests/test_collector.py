@@ -10,8 +10,8 @@ import msgspec
 import pytest
 
 import update_status
+from app.config import CountsRow
 from app.providers import github_gh, jira, outlook_emails, todoist
-from app.types import CountsRow
 
 
 def ran(answer: object, code: int = 0) -> subprocess.CompletedProcess[str]:

@@ -10,7 +10,7 @@ from collections.abc import Sequence
 
 import msgspec
 
-from app.types import NonEmpty, Table
+from app.config import NonEmpty, Table
 
 TODOIST_FILTER_URL = "https://api.todoist.com/api/v1/tasks/filter"
 DEFAULT_PAGE_SIZE = 200

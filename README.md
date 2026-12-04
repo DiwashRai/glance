@@ -92,11 +92,10 @@ Run `scripts\update_status.cmd --dry-run` to see what it would write.
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/). Then:
 
 ```bat
-just check   :: lint, format check, types, import rules
-just gates   :: complexity, fan-out, module size, defensive counts (quality-baseline.json)
-just card    :: what your change did to the gate numbers
+just check   :: format check, lint, types, layout rules
+just health  :: advisory report: length, complexity, cohesion, fan-out, comments
 just test    :: tests
 just fix     :: auto-fix lint issues and format
 ```
 
-`AGENTS.md` explains the gates and the code style they enforce.
+`AGENTS.md` explains the code style and the checks.

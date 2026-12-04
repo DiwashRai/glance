@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -19,6 +20,10 @@ from typing import Annotated, Literal
 import msgspec
 
 from app.core.model import CommandWords, HudSettings
+
+NonEmpty = Annotated[str, msgspec.Meta(min_length=1)]
+type Table = Mapping[str, object]  # a TOML table, before the provider it's for checks it
+type CountsRow = tuple[str, str, int, int]  # label, icon, count, level
 
 DEFAULT_WORDS = CommandWords()
 Word = Annotated[str, msgspec.Meta(pattern=r"^\S+\Z")]

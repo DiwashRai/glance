@@ -8,7 +8,7 @@ from typing import Annotated
 
 import msgspec
 
-from app.types import NonEmpty, Table
+from app.config import NonEmpty, Table
 
 
 class _Config(msgspec.Struct):
