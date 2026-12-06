@@ -1,11 +1,14 @@
-"""The layout rules for `app`, checked with the standard library only.
+"""The layout rules for the package, checked with the standard library only.
 
-- Every file is pure unless its path relative to `app` matches a pattern in
-  `impure` under `[tool.layout]` in `pyproject.toml` (fnmatch, so `*` also crosses folders).
-  A pure file has no I/O, environment, clock or randomness, no `Any` or untyped dicts, and
-  project imports only of other pure files.
-- Each folder directly under `app` is a feature. A feature imports another only
-  when `[tool.layout.imports]` in `pyproject.toml` declares it, and the declarations are acyclic.
+The package is the one folder under `src/`. All settings are under `[tool.layout]` in
+`pyproject.toml`.
+
+- Every file is pure unless its path relative to the package matches a pattern in `impure`
+  (fnmatch, so `*` also crosses folders). A pure file has no I/O, environment, clock or
+  randomness, no `Any` or untyped dicts, and project imports only of other pure files.
+  `io_modules` adds modules to the ones counted as I/O.
+- Each folder directly under the package is a feature. A feature imports another only when
+  `[tool.layout.imports]` declares it, and the declarations are acyclic.
 
 Each failure prints `file:line  what was found  how to fix it`. Exits 1 on any failure.
 """
@@ -19,15 +22,36 @@ from pathlib import Path
 from typing import cast
 
 ROOT = Path(__file__).resolve().parent.parent
-PACKAGE = "app"
-SRC = ROOT / PACKAGE
+
+
+def setting(name: str) -> object:
+    """A key under `[tool.layout]`, or None."""
+    text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    return tomllib.loads(text).get("tool", {}).get("layout", {}).get(name)
+
+
+def strings(value: object) -> list[str] | None:
+    """A list of strings, or None."""
+    if isinstance(value, list) and all(isinstance(v, str) for v in cast(list[object], value)):
+        return cast(list[str], value)
+    return None
+
+
+def package_dir() -> Path:
+    """The one package under `src/`, or the folder `package` names for another layout."""
+    found = [p.parent for p in (ROOT / "src").glob("*/__init__.py")]
+    named = setting("package")
+    return ROOT / str(named) if named else found[0] if len(found) == 1 else ROOT / "src"
+
+
+SRC = package_dir()
+PACKAGE = SRC.name
 IMPURE_HINT = "if the file's job is I/O, name it to match a pattern in impure under [tool.layout]"
 
 IO_MODULES = {
     "httpx", "requests", "aiohttp", "urllib", "urllib3", "fastmcp", "mcp", "sqlite3",
     "subprocess", "socket",
-    "PySide6", "tkinter", "ctypes", "http", "os",  # glance: what import-linter kept out of core
-}  # fmt: skip
+} | set(strings(setting("io_modules")) or [])  # fmt: skip
 PURE_SUBMODULES = ("urllib.parse",)  # string handling inside an I/O package
 RANDOM_MODULES = {"random", "secrets"}
 IO_CALLS = {"open", "print", "input", "breakpoint"}
@@ -234,13 +258,14 @@ def section_line(text: str, header: str) -> int:
 def load_impure() -> tuple[list[str], list[str]]:
     """The `impure` patterns under `[tool.layout]`, and a failure when they are malformed."""
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    impure = tomllib.loads(text).get("tool", {}).get("layout", {}).get("impure", [])
-    if isinstance(impure, list) and all(isinstance(p, str) for p in cast(list[object], impure)):
-        return cast(list[str], impure), []
+    impure = setting("impure")
+    patterns = [] if impure is None else strings(impure)
+    if patterns is not None:
+        return patterns, []
     failure = (
         f"pyproject.toml:{section_line(text, '[tool.layout]')}  impure under [tool.layout] is "
         f"{impure!r}, not a list of strings  write it as a list of glob patterns, "
-        'e.g. impure = ["*_io.py", "server.py"]'
+        'e.g. impure = ["controller.py", "ui/*"]'
     )
     return [], [failure]
 
@@ -298,6 +323,12 @@ def feature_failures(sources: list[Source], modules: set[str]) -> list[str]:
 
 
 def main() -> int:
+    if not (SRC / "__init__.py").is_file():
+        print(
+            "pyproject.toml:1  src/ does not hold exactly one package  set package under "
+            '[tool.layout] to the package folder, e.g. package = "src/shop"'
+        )
+        return 1
     sources = read_sources()
     modules = {s.module for s in sources}
     impure, failures = load_impure()
@@ -306,6 +337,7 @@ def main() -> int:
         pure_modules = {s.module for s in pure}
         failures += [f for s in pure for f in purity_failures(s, pure_modules, modules)]
     failures += feature_failures(sources, modules)
+    failures = list(dict.fromkeys(failures))  # drop repeats
     for failure in failures:
         print(failure)
     print(f"layout: {len(failures)} failure(s)" if failures else "layout: ok")

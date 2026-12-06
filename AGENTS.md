@@ -19,9 +19,15 @@ Never loosen a check or suppress one with a comment.
 
 ## Code style
 
-Follow the `python-style` skill: its style guidelines and its `layout.md`. What is particular to
-glance:
+Follow the `python-style` skill for the line-level style and the `functional-core` skill for where
+code goes. What is particular to glance:
 
+- **Where new code goes.** A rule or a decision goes in `app/core`. The overlay's `step` (what an
+  input does) and `show` (what the window draws) are in `app/core/session.py`. The HUD refreshes on
+  its own, so it has its own view and function in `app/core/hud.py`. `app/controller.py` only
+  performs: it reads facts, calls `core`, carries out the commands that come back and holds no rule.
+  `app/ui` draws the views and reads nothing else from the controller. `app/store.py`,
+  `app/herdr.py`, `app/providers` and `app/win32` talk to the outside and decide nothing.
 - **Pure by default.** Every file under `app/` is checked as pure (no I/O, environment, clock,
   randomness, `Any` or untyped dicts) unless `[tool.layout]` in `pyproject.toml` lists it as impure.
   `app/core` is all pure; `app/ui`, `app/providers` and `app/win32` are impure, as are the top-level

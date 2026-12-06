@@ -18,8 +18,9 @@ check:
     {{ run }} python scripts/layout.py
 
 # Advisory report on app: length, complexity, cohesion, fan-out, comments. Never fails.
-health:
-    {{ run }} python scripts/health.py
+# `just health main` also shows what changed since main.
+health base="":
+    {{ run }} python scripts/health.py {{ base }}
 
 # Tests
 test:

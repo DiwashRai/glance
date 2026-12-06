@@ -69,6 +69,8 @@ addopts = "-q"
 # Every file under `app` is checked as pure (`scripts/layout.py`) unless its path, relative to
 # `app`, matches one of these patterns. `*` also matches across folders.
 [tool.layout]
+package = "app"
+io_modules = ["PySide6", "tkinter", "ctypes", "http", "os"]  # also kept out of pure files
 impure = [
     "ui/*", "providers/*", "win32/*",
     "config.py", "controller.py", "counts.py", "herdr.py", "store.py", "utils.py",
