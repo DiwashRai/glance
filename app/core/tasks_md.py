@@ -58,6 +58,8 @@ from app.core.model import (
     smallest_first,
     star_off,
 )
+from app.core.stamp import Stamp
+from app.core.text import decode
 
 HEADINGS = {"# Active": "active", "# Focus": "focus", "# Parked": "parked", "# Quick": "quick"}
 TODAY = "# Today"  # with its date: # Today 2026-10-18
@@ -122,6 +124,29 @@ def parse(text: str) -> Lists | Problem:
         if problem:
             return Problem(number, problem)
     return reader.lists()
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    lists: Lists
+    stamp: Stamp
+
+
+@dataclass(frozen=True)
+class Unreadable:
+    message: str  # what's wrong, with the line number
+    stamp: Stamp  # so a fix to the file can be noticed
+
+
+def read(data: bytes, stamp: Stamp) -> Snapshot | Unreadable:
+    """The lists in tasks.md's bytes, as read with that stamp. No file (no bytes) means empty
+    lists."""
+    text = decode(data)
+    match parse(text) if isinstance(text, str) else text:
+        case Problem(line=line, message=message):
+            return Unreadable(f"tasks.md line {line}: {message}", stamp)
+        case Lists() as lists:
+            return Snapshot(lists, stamp)
 
 
 class _Reader:

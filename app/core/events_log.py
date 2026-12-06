@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import get_args
 
 from app.core.model import Event, EventKind, Problem
+from app.core.text import decode
 
 LINE = re.compile(r"(\S+ \S+) +(\S+) +(.+)")
 STAMP = re.compile(
@@ -25,6 +26,9 @@ STAMP = re.compile(
 )
 KINDS: dict[str, EventKind] = {kind: kind for kind in get_args(EventKind)}
 DETAIL = " · "
+# How much of the end of events.log is read: about two months, parsed in under 10 ms. A task
+# still active from before that (or a day of more than about 3000 events) loses its start.
+TAIL = 256 * 1024
 
 
 @dataclass(frozen=True)
@@ -58,6 +62,18 @@ def parse(text: str, first: int = 1) -> History | Problem:
             case Problem(message=message):
                 return Problem(number, message)
     return History(tuple(events))
+
+
+def read_tail(data: bytes) -> History | Problem:
+    """What events.log's bytes say happened lately: only their last whole lines, so it stays
+    quick however long the log gets. A problem gives its line number in the whole file."""
+    cut = data.rfind(b"\n", 0, max(len(data) - TAIL, 0)) + 1  # 0 for a short log
+    first = data.count(b"\n", 0, cut) + 1
+    match decode(data[cut:]):
+        case Problem(line=line, message=message):
+            return Problem(line + first - 1, message)
+        case text:
+            return parse(text, first)
 
 
 def _event(written_line: str) -> Event | Problem:

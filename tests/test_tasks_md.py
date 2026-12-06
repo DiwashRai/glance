@@ -12,7 +12,8 @@ from app.core.model import (
     Task,
     Waiting,
 )
-from app.core.tasks_md import parse, render
+from app.core.stamp import NO_FILE, Stamp
+from app.core.tasks_md import Snapshot, Unreadable, parse, read, render
 
 EXAMPLE = """\
 # Active
@@ -167,3 +168,14 @@ def test_refuses_what_it_cant_read_with_the_line(text: str, line: int, message: 
             assert problem.message.startswith(message)
         case Lists() as lists:
             pytest.fail(f"expected a problem, got {lists}")
+
+
+def test_read_turns_the_bytes_into_lists_or_says_why_not() -> None:
+    stamp = Stamp(5, 9)
+    assert read(b"", NO_FILE) == Snapshot(Lists(), NO_FILE)  # no file yet
+    assert read("\ufeff# Active\n- a\n".encode(), stamp) == Snapshot(Lists(Task("a"), ()), stamp)
+    assert read(b"# Active\n- a\n- b\n", stamp) == Unreadable(
+        "tasks.md line 3: only one task can be active", stamp
+    )
+    unreadable = Unreadable("tasks.md line 2: this isn't UTF-8 text: save the file as UTF-8", stamp)
+    assert read(b"# Active\n- caf\xe9\n", stamp) == unreadable

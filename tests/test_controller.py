@@ -5,6 +5,7 @@ import pytest
 
 from app.controller import Controller, View
 from app.core.model import CommandWords, Idle, Lists, ParkedTask, Queued, Task
+from app.core.tasks_md import render
 from app.core.today import Span
 from app.store import Store
 
@@ -35,7 +36,7 @@ def controller(folder: Path, agents: Agents | None = None) -> Controller:
 
 
 def test_a_command_is_saved_then_shown_then_logged(tmp_path: Path) -> None:
-    Store(tmp_path).save(Lists(parked=(ParkedTask(Task("fix the build"), Queued()),)))
+    Store(tmp_path).save(render(Lists(parked=(ParkedTask(Task("fix the build"), Queued()),))))
     glance = controller(tmp_path)
     glance.open()
     view = glance.run("s 1")

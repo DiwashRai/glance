@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, time
 from typing import Protocol
 
-from app.core import blocks, today
+from app.core import blocks, events_log, tasks_md, today
 from app.core.commands import (
     Applied,
     Ask,
@@ -31,7 +31,9 @@ from app.core.commands import (
     preview,
 )
 from app.core.model import AGENT, CommandWords, Event, Lists, Message
-from app.store import NO_FILE, Snapshot, Store, Unreadable
+from app.core.stamp import NO_FILE
+from app.core.tasks_md import Snapshot, Unreadable
+from app.store import Store
 
 
 @dataclass(frozen=True)
@@ -77,9 +79,10 @@ class Controller:
         """Read tasks.md, events.log and the inbox again: any may have changed since the window
         was last shown. Whether the agent is running is checked again too, when next needed."""
         self.read_inbox()
-        self.log = self.store.history()
+        self.log = events_log.read_tail(self.store.history())
         self.agent_checked = False
-        match self.store.load():
+        stamp, data = self.store.load()
+        match tasks_md.read(data, stamp):
             case Snapshot(lists=lists, stamp=stamp):
                 self.lists, self.stamp, self.problem = lists, stamp, ""
             case Unreadable(message=message, stamp=stamp):
@@ -132,7 +135,7 @@ class Controller:
             case Rejected(reason=reason):
                 return View(self.lists, reason)
             case Applied(lists=lists, events=events, message=message):
-                self.stamp = self.store.save(lists)
+                self.stamp = self.store.save(tasks_md.render(lists))
                 self.lists = lists
                 self.history = events
                 self.log = today.logged(self.log, events)
@@ -175,7 +178,7 @@ class Controller:
     def write_history(self) -> None:
         """Append the last change's events to events.log."""
         events, self.history = self.history, ()
-        self.store.append(events)
+        self.store.append([events_log.line(event) for event in events])
 
 
 def _exists(now: datetime, clock: time) -> bool:
