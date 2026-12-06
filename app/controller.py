@@ -13,9 +13,10 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Protocol
 
-from app.core.commands import Preview
 from app.core.herdr import Reach, Reply
+from app.core.inbox import InboxCard
 from app.core.model import CommandWords, Message
+from app.core.prompt import PromptView, key_hints
 from app.core.session import (
     AppendLog,
     AskReady,
@@ -55,7 +56,7 @@ from app.core.session import (
     step,
     wall_times,
 )
-from app.core.today import Day
+from app.core.timeline import TodayCard, hour_marks
 from app.store import Store
 
 
@@ -81,9 +82,8 @@ class Controller:
         self.herdr = herdr
         self.session = Session(words, reach)
 
-    @property
-    def words(self) -> CommandWords:
-        return self.session.words
+    def hints(self) -> str:
+        return key_hints(self.session.words)
 
     def open(self) -> Outcome:
         self.handle(Opened())
@@ -93,16 +93,17 @@ class Controller:
         self.handle(Ran(text))
         return outcome(self.session)
 
-    def typed(self, text: str) -> Preview:
+    def typed(self, text: str) -> PromptView:
         self.handle(Edited(text, self.now()))
         return show_preview(self.session)
 
-    def inbox_changed(self) -> tuple[Message, ...]:
+    def inbox_changed(self) -> InboxCard | None:
         self.handle(InboxChanged())
         return show_inbox(self.session)
 
     def inbox(self) -> tuple[Message, ...]:
-        return show_inbox(self.session)
+        """For the HUD."""
+        return self.session.inbox
 
     def redraw(self, typed: str) -> View:
         """All the window shows, with the line `typed` previewed. It reads no file, so the error
@@ -111,11 +112,12 @@ class Controller:
         self.typed(typed)
         return show(self.session, day)
 
-    def day(self) -> Day:
+    def day(self) -> TodayCard:
         """The Today card, as of now."""
         now = self.now()
         zoned = {wall: wall.astimezone() for wall in wall_times(self.session, now.date())}
-        return show_day(self.session, now, zoned)
+        local = {at: at.astimezone() for at in hour_marks(now)}
+        return show_day(self.session, now, zoned, local)
 
     def write_history(self) -> None:
         """Appends the last change's events to events.log."""

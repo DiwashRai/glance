@@ -16,7 +16,7 @@ from PySide6.QtGui import QCursor, QGuiApplication, QHideEvent, QKeySequence, QM
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
 from app.controller import Controller
-from app.core.model import Message
+from app.core.inbox import InboxCard
 from app.core.session import View
 from app.ui import parts, theme
 from app.ui.theme import styled
@@ -53,7 +53,7 @@ class Window(QWidget):
         self.message = parts.message_line()
         self.inbox = parts.InboxCard()
         self.input = self.prompt.input
-        self._lay_out(parts.hints(controller.words))
+        self._lay_out(parts.hints(controller.hints()))
 
         self.held_for = QElapsedTimer()
         self.peeking = False  # the keys were seen down at PEEK_MS
@@ -196,16 +196,16 @@ class Window(QWidget):
         self.prompt.show_preview(self.controller.typed(self.input.text()))
 
     def draw(self, view: View) -> None:
-        self.active.show_active(view.lists.active)
-        self.focus.show_focus(view.lists.focus)
-        parts.show_parked(self.parked, view.lists.parked)
-        parts.show_quick(self.quick, view.lists.quick)
-        self.today.show_day(view.day)
-        self._say(view.problem or view.message, _tone(view))
+        self.active.show_active(view.cards.active)
+        self.focus.show_focus(view.cards.focus)
+        self.parked.show_rows(view.cards.queue)
+        self.quick.show_rows(view.cards.quick)
+        self.today.show_day(view.today)
+        self._say(view.message, view.tone)
         self.show_inbox(view.inbox)
-        self.prompt.show_preview(view.preview)  # the lists may have changed under what's typed
+        self.prompt.show_preview(view.prompt)  # the lists may have changed under what's typed
 
-    def show_inbox(self, inbox: tuple[Message, ...]) -> None:
+    def show_inbox(self, inbox: InboxCard | None) -> None:
         """On each draw, and when the app sees a message come or go."""
         self.inbox.show_inbox(inbox)
         if self.isVisible():
@@ -252,10 +252,3 @@ class Backdrop(QWidget):
         """On release, not press, so the release can't land on the app underneath."""
         super().mouseReleaseEvent(event)
         self.clicked()
-
-
-def _tone(view: View) -> str:
-    """The message line's colour: plain for a change, orange for a refusal, red for a problem."""
-    if view.problem:
-        return "error"
-    return "done" if view.accepted else "refused"

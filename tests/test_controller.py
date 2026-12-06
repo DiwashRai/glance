@@ -9,7 +9,7 @@ from app.core.inbox import file_name
 from app.core.model import CommandWords, Idle, Lists, ParkedTask, Queued, Task
 from app.core.session import Outcome
 from app.core.tasks_md import render
-from app.core.today import Span
+from app.core.timeline import Bar
 from app.store import Store
 
 NOW = datetime(2026, 10, 17, 9, 58, 40, tzinfo=timezone(timedelta(hours=1)))
@@ -51,11 +51,11 @@ def test_a_command_is_saved_then_shown_then_logged(tmp_path: Path) -> None:
     assert view == Outcome(Lists(Task("fix the build"), ()), said, accepted=True)
     assert controller(tmp_path).open().lists == view.lists  # saved: a fresh start sees it
     assert not (tmp_path / "events.log").exists()  # history is written after drawing
-    assert glance.day().spans == (Span("fix the build", NOW, NOW, going=True),)  # already
+    assert glance.day().bars == (Bar("fix the build", NOW, NOW, going=True),)  # already
     glance.write_history()
     assert (tmp_path / "events.log").read_text(encoding="utf-8").count("\n") == 1
     glance.open()  # read back from events.log, not counted twice
-    assert glance.day().spans == (Span("fix the build", NOW, NOW, going=True),)
+    assert glance.day().bars == (Bar("fix the build", NOW, NOW, going=True),)
 
 
 def test_a_rejection_changes_nothing_and_keeps_the_text(tmp_path: Path) -> None:
@@ -115,14 +115,14 @@ def test_an_agent_that_isnt_running_is_shown_in_red_and_keeps_the_line(tmp_path:
     glance = controller(tmp_path, agents)
     glance.open()
     shown = glance.typed(" move deep work to 3pm")
-    assert (shown.note, shown.trouble) == ("chief isn't running", True)
+    assert (shown.note, shown.note_tone) == ("chief isn't running", "error")
     glance.typed(" move deep work to 3pm!")
     assert agents.asked == 1  # herdr is asked once per open, not per key
     assert glance.run(" move deep work") == Outcome(Lists(), problem="chief isn't running")
     agents.up.add("chief")
     glance.open()  # started since: the next open asks again
     shown = glance.typed(" hi")
-    assert (shown.note, shown.trouble) == ("chief", False)
+    assert (shown.note, shown.note_tone) == ("chief", "agent")
 
 
 def test_a_line_that_means_something_else_by_enter_isnt_run(tmp_path: Path) -> None:
@@ -189,10 +189,10 @@ def test_an_unreadable_file_refuses_commands_until_fixed(
 def test_todays_blocks_are_put_on_the_clock(tmp_path: Path) -> None:
     glance = controller(tmp_path)
     glance.open()
-    glance.run("deep work 2pm for 1h")
-    (slot,) = glance.day().slots
-    assert (slot.number, slot.block.what, slot.start.hour) == (1, "deep work", 14)
-    assert slot.end - slot.start == timedelta(hours=1)
+    glance.run("deep work 11am for 1h")
+    (block,) = glance.day().blocks
+    assert (block.label, block.start.hour) == ("1  deep work", 11)
+    assert block.end - block.start == timedelta(hours=1)
 
 
 def test_a_failed_history_write_is_dropped_not_tried_again(tmp_path: Path) -> None:
@@ -215,7 +215,7 @@ def test_a_redraw_reads_no_file(tmp_path: Path) -> None:
     (tmp_path / "tasks.md").unlink()
     (tmp_path / "tasks.md").mkdir()  # reading it would fail
     view = glance.redraw("new")
-    assert (view.lists.parked[0].task.title, view.message) == (
+    assert (view.cards.queue.rows[0].title, view.message) == (
         "kept",
         "added kept to the queue as 1 · s 1 to start it",
     )

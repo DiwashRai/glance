@@ -17,14 +17,18 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime, time
+from typing import Literal
 
 from app.core import blocks, commands, events_log, herdr, model, tasks_md, today
+from app.core.cards import Cards, show_cards
 from app.core.commands import Applied, Ask, Preview, Rejected
 from app.core.herdr import CommandLine, NoHerdr, Reach, Reply, ViaHerdr
-from app.core.inbox import message, message_files
+from app.core.inbox import InboxCard, inbox_card, message, message_files
 from app.core.model import AGENT, CommandWords, Lists, Message
+from app.core.prompt import PromptView, show_prompt
 from app.core.stamp import NO_FILE, Stamp
 from app.core.tasks_md import Snapshot, Unreadable
+from app.core.timeline import TodayCard, show_today
 
 CHANGED = "tasks.md changed, run it again"
 
@@ -415,17 +419,19 @@ class Outcome:
     accepted: bool = False  # the command ran, so the text box can be cleared
 
 
+Tone = Literal["done", "refused", "error"]  # the message line's: a change, a refusal, a problem
+
+
 @dataclass(frozen=True)
 class View:
     """What the window shows."""
 
-    lists: Lists
-    day: today.Day
-    message: str = ""
-    problem: str = ""  # as Outcome's
-    accepted: bool = False
-    inbox: tuple[Message, ...] = ()
-    preview: Preview = Preview()
+    cards: Cards
+    today: TodayCard
+    message: str
+    tone: Tone
+    inbox: InboxCard | None
+    prompt: PromptView
 
 
 def outcome(session: Session) -> Outcome:
@@ -433,19 +439,26 @@ def outcome(session: Session) -> Outcome:
     return Outcome(session.lists, said.message, said.trouble or session.problem, said.accepted)
 
 
-def show(session: Session, day: today.Day) -> View:
+def show(session: Session, day: TodayCard) -> View:
     said = outcome(session)
-    preview = show_preview(session)
-    return View(said.lists, day, said.message, said.problem, said.accepted, session.inbox, preview)
+    tone: Tone = "error" if said.problem else "done" if said.accepted else "refused"
+    return View(
+        show_cards(session.lists),
+        day,
+        said.problem or said.message,
+        tone,
+        show_inbox(session),
+        show_preview(session),
+    )
 
 
-def show_preview(session: Session) -> Preview:
+def show_preview(session: Session) -> PromptView:
     """The note and marks for the line being typed, refreshed on each key press."""
-    return session.previewed[1]
+    return show_prompt(session.previewed[1])
 
 
-def show_inbox(session: Session) -> tuple[Message, ...]:
-    return session.inbox
+def show_inbox(session: Session) -> InboxCard | None:
+    return inbox_card(session.inbox)
 
 
 def wall_times(session: Session, on: date) -> tuple[datetime, ...]:
@@ -457,7 +470,17 @@ def wall_times(session: Session, on: date) -> tuple[datetime, ...]:
     return tuple(datetime.combine(on, clock) for clock in clocks)
 
 
-def show_day(session: Session, now: datetime, zoned: Mapping[datetime, datetime]) -> today.Day:
+def show_day(
+    session: Session,
+    now: datetime,
+    zoned: Mapping[datetime, datetime],
+    local: Mapping[datetime, datetime],
+) -> TodayCard:
+    """The Today card. `local` is each of `hour_marks(now)` in the time zone."""
+    return show_today(day_of(session, now, zoned), local)
+
+
+def day_of(session: Session, now: datetime, zoned: Mapping[datetime, datetime]) -> today.Day:
     """What I've been on today, up to now, beside the plan. `zoned` is each of `wall_times` with
     its offset. If writing the history fails, this shows the last change until the next open
     re-reads events.log."""

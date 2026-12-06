@@ -4,6 +4,8 @@ each answer fed back."""
 import json
 from datetime import UTC, date, datetime, time, timedelta, timezone
 
+import pytest
+
 from app.core.commands import New, Typed
 from app.core.events_log import line
 from app.core.herdr import Answer, NoHerdr
@@ -32,6 +34,7 @@ from app.core.session import (
     ReadTasks,
     Ready,
     Run,
+    Said,
     Saved,
     SaveTasks,
     SendLine,
@@ -39,14 +42,17 @@ from app.core.session import (
     Session,
     Stamped,
     TasksRead,
+    Tone,
+    day_of,
     outcome,
-    show_day,
+    show,
     show_preview,
     step,
     wall_times,
 )
 from app.core.stamp import Stamp
 from app.core.tasks_md import render
+from app.core.timeline import TodayCard
 from app.core.today import Slot
 
 NOW = datetime(2026, 10, 17, 9, 58, 40, tzinfo=timezone(timedelta(hours=1)))
@@ -158,7 +164,7 @@ def test_the_agent_is_asked_once_per_open() -> None:
     assert commands == (AskReady("chief"),)
     session, commands = step(session, Ready(NOT_RUNNING))
     shown = show_preview(session)
-    assert (commands, shown.note, shown.trouble) == ((), "chief isn't running", True)
+    assert (commands, shown.note, shown.note_tone) == ((), "chief isn't running", "error")
     session, commands = step(session, Edited(" move it", NOW))
     assert (commands, show_preview(session).note) == ((), "chief isn't running")
     session, _ = step(session, Opened())
@@ -194,6 +200,30 @@ def test_blocks_in_the_hour_the_clocks_skip_are_left_off_the_card() -> None:
         deep_end: deep_end.replace(tzinfo=summer),
     }
     now = datetime(2026, 3, 29, 12, tzinfo=summer)
-    day = show_day(session, now, zoned)
+    day = day_of(session, now, zoned)
     assert day.slots == (Slot(2, kept, zoned[walls[3]], zoned[walls[4]]),)
     assert day.since == zoned[walls[0]]
+
+
+@pytest.mark.parametrize(
+    ("session", "line", "tone"),
+    [
+        (Session(said=Said("added a", accepted=True)), "added a", "done"),
+        (Session(said=Said("nothing is active")), "nothing is active", "refused"),
+        (
+            Session(problem="tasks.md line 3: x", said=Said("tasks.md changed")),
+            "tasks.md line 3: x",
+            "error",
+        ),
+        (
+            Session(problem="tasks.md line 3: x", said=Said(trouble="chief isn't running")),
+            "chief isn't running",
+            "error",
+        ),
+    ],
+)
+def test_the_message_line_shows_a_problem_in_place_of_the_message(
+    session: Session, line: str, tone: Tone
+) -> None:
+    view = show(session, TodayCard(NOW, NOW, NOW))
+    assert (view.message, view.tone) == (line, tone)
