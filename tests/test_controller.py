@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 from app.controller import Controller, View
+from app.core.inbox import file_name
 from app.core.model import CommandWords, Idle, Lists, ParkedTask, Queued, Task
 from app.core.tasks_md import render
 from app.core.today import Span
@@ -74,7 +75,7 @@ def test_enter_on_an_empty_line_clears_the_top_message_and_so_does_answering_it(
 ) -> None:
     store = Store(tmp_path)
     for minute, sender in enumerate(("backup-script", "chief", "chief")):
-        store.tell(sender, f"message {minute}", NOW + timedelta(minutes=minute))
+        store.tell(file_name(sender, NOW + timedelta(minutes=minute)), f"message {minute}")
     agents = Agents("chief")
     glance = controller(tmp_path, agents)
     glance.open()
@@ -82,10 +83,24 @@ def test_enter_on_an_empty_line_clears_the_top_message_and_so_does_answering_it(
     assert [message.text for message in glance.inbox] == ["message 0", "message 1", "message 2"]
     glance.run("")
     glance.run(" yes, post them")
-    assert [message.text for message in store.inbox()] == ["message 2"]  # gone from disk too
+    assert [store.message(name) for name in store.inbox()] == ["message 2"]  # gone from disk too
     agents.up.discard("chief")
     glance.run(" not sent")  # so not answered
     assert len(glance.inbox) == 1
+
+
+def test_the_inbox_shows_message_files_oldest_first_and_opens_nothing_else(
+    tmp_path: Path,
+) -> None:
+    store = Store(tmp_path)
+    store.tell(file_name("chief", NOW + timedelta(minutes=3)), "second")
+    store.tell(file_name("backup-script", NOW), "first")
+    (store.inbox_path / "notes.txt").mkdir()  # a folder: opening it would fail
+    (store.inbox_path / f"{file_name('chief', NOW)}.tmp").mkdir()
+    glance = controller(tmp_path)
+    glance.open()
+    shown = [(message.sender, message.at, message.text) for message in glance.inbox]
+    assert shown == [("backup-script", "09:58", "first"), ("chief", "10:01", "second")]
 
 
 def test_an_agent_that_isnt_running_is_shown_in_red_and_keeps_the_line(tmp_path: Path) -> None:

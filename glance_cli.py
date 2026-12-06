@@ -22,12 +22,13 @@ from typing import cast
 
 from app.config import default_config, load_settings
 from app.controller import Controller
+from app.core.commands import Rejected
+from app.core.inbox import file_name, message_text
 from app.core.listing import listing
 from app.core.skill import skill
 from app.store import Store
 
 HOME = Path(__file__).resolve().parent  # where config.toml is
-MESSAGE_MOST = 300  # characters: a few lines in the overlay
 
 
 def main() -> int:
@@ -71,15 +72,14 @@ def run(argv: list[str], now: Callable[[], datetime]) -> int:
 
 
 def _tell(store: Store, sender: str, line: str, at: datetime) -> int:
-    """One line, so it fits the overlay's message card."""
-    text = " ".join(line.split())
-    if not text or len(text) > MESSAGE_MOST:
-        too_long = f"is {MESSAGE_MOST} characters at most: put more in a file and give its path"
-        print(f"a message {too_long if text else 'needs some text'}", file=sys.stderr)
-        return 1
-    store.tell(sender, text, at)
-    print("left for the owner in glance")
-    return 0
+    match message_text(line):
+        case Rejected(reason=reason):
+            print(reason, file=sys.stderr)
+            return 1
+        case text:
+            store.tell(file_name(sender, at), text)
+            print("left for the owner in glance")
+            return 0
 
 
 def _parser() -> argparse.ArgumentParser:

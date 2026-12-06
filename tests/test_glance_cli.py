@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 
 import glance_cli
+from app.core import inbox
 from app.core.model import CommandWords
 from app.core.skill import skill
 from app.store import Store
@@ -71,7 +72,8 @@ def test_from_leaves_the_owner_a_message_never_a_task(
     assert glance(config, "--from", "chief", "x" * 301) == 1
     assert capsys.readouterr().err.startswith("a message is 300 characters at most")
     data = config.parent / "data"
-    (message,) = Store(data).inbox()
+    (name,) = Store(data).inbox()
+    message = inbox.message(name, Store(data).message(name))
     assert (message.sender, message.at, message.text) == ("chief", "09:58", "notes are ready")
     assert not (data / "tasks.md").exists()
 

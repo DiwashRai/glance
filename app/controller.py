@@ -19,7 +19,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, time
 from typing import Protocol
 
-from app.core import blocks, events_log, tasks_md, today
+from app.core import blocks, events_log, inbox, tasks_md, today
 from app.core.commands import (
     Applied,
     Ask,
@@ -91,7 +91,8 @@ class Controller:
         return View(self.lists, problem=self.problem)
 
     def read_inbox(self) -> None:
-        self.inbox = self.store.inbox()
+        names = inbox.message_files(self.store.inbox())
+        self.inbox = tuple(inbox.message(name, self.store.message(name)) for name in names)
 
     def run(self, text: str) -> View:
         match parse_command(text, self.words):
@@ -118,7 +119,7 @@ class Controller:
         return View(self.lists, f"sent to {AGENT}", self.problem, accepted=True)
 
     def _clear_top(self) -> None:
-        self.store.clear(self.inbox[0])
+        self.store.clear(self.inbox[0].key)
         self.inbox = self.inbox[1:]
 
     def _apply(self, text: str, command: Command) -> View:

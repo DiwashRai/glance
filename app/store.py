@@ -2,26 +2,20 @@
 inbox (messages for me).
 
 The only module that touches the disk. It moves bytes and text in and out and decides nothing:
-what they mean is core's job (`app.core.tasks_md`, `app.core.events_log`).
+what they mean is core's job (`app.core.tasks_md`, `app.core.events_log`, `app.core.inbox`).
 """
 
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Sequence
-from datetime import datetime
 from pathlib import Path
 
-from app.core.model import Message
 from app.core.stamp import NO_FILE, Stamp
 
 TASKS_FILE = "tasks.md"
 EVENTS_FILE = "events.log"
-# A file for each message, holding its text, named by when it came (to the microsecond, so they
-# sort oldest first) and who from: 20261019-124100123456-chief.txt
-INBOX_FOLDER = "inbox"
-MESSAGE_FILE = re.compile(r"\d{8}-(\d\d)(\d\d)\d{8}-(.+)\.txt")
+INBOX_FOLDER = "inbox"  # a file for each message: app.core.inbox
 
 
 class Store:
@@ -67,26 +61,24 @@ class Store:
             return b""
         return self.events_path.read_bytes()
 
-    def tell(self, sender: str, text: str, at: datetime) -> None:
-        """A message for me, into the inbox: written beside it first, then moved in whole, so the
+    def tell(self, name: str, text: str) -> None:
+        """A message file, into the inbox: written beside it first, then moved in whole, so the
         app never reads half of one."""
         self.inbox_path.mkdir(parents=True, exist_ok=True)
-        name = f"{at:%Y%m%d-%H%M%S%f}-{sender}.txt"
         temp = self.folder / f"{name}.tmp"
         temp.write_text(text, encoding="utf-8")
         os.replace(temp, self.inbox_path / name)
 
-    def inbox(self) -> tuple[Message, ...]:
-        """The messages waiting for me, oldest first. Creates the folder, so the app can watch
-        it. Anything else in it is left alone."""
+    def inbox(self) -> tuple[str, ...]:
+        """The names of the files in the inbox, sorted. Creates the folder, so the app can watch
+        it."""
         self.inbox_path.mkdir(parents=True, exist_ok=True)
-        messages: list[Message] = []
-        for path in sorted(self.inbox_path.iterdir()):
-            if found := MESSAGE_FILE.fullmatch(path.name):
-                text = path.read_text(encoding="utf-8", errors="replace")
-                messages.append(Message(found[3], f"{found[1]}:{found[2]}", text, path.name))
-        return tuple(messages)
+        return tuple(path.name for path in sorted(self.inbox_path.iterdir()))
 
-    def clear(self, message: Message) -> None:
-        """Its file is deleted, so once I've cleared them all the inbox is empty again."""
-        (self.inbox_path / message.key).unlink(missing_ok=True)
+    def message(self, name: str) -> str:
+        """The text of one file in the inbox."""
+        return (self.inbox_path / name).read_text(encoding="utf-8", errors="replace")
+
+    def clear(self, name: str) -> None:
+        """A file in the inbox is deleted, if it's still there."""
+        (self.inbox_path / name).unlink(missing_ok=True)

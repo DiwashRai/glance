@@ -1,10 +1,8 @@
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from app.core.stamp import NO_FILE
 from app.store import Store
 
-AT = datetime(2026, 10, 17, 9, 58, 40, tzinfo=timezone(timedelta(hours=1)))
 TEXT = "# Active\n- Do ticket 1234\n"
 
 
@@ -31,20 +29,20 @@ def test_an_outside_edit_changes_the_stamp(tmp_path: Path) -> None:
     assert store.load()[1] == b"# Active\n- edited by hand\n"
 
 
-def test_messages_wait_oldest_first_and_once_all_are_cleared_nothing_is_left(
+def test_messages_are_listed_by_name_read_and_once_all_are_cleared_nothing_is_left(
     tmp_path: Path,
 ) -> None:
     store = Store(tmp_path)
-    store.tell("chief", "release notes are ready", AT)
-    store.tell("backup-script", "Sam's birthday", AT + timedelta(minutes=3))
-    first, second = store.inbox()
-    assert (first.sender, first.at, first.text) == ("chief", "09:58", "release notes are ready")
-    assert (second.sender, second.at) == ("backup-script", "10:01")
-    for message in (first, second):
-        store.clear(message)
+    assert store.inbox() == ()
+    assert store.inbox_path.is_dir()  # so the app can watch it
+    store.tell("b.txt", "Sam's birthday")
+    store.tell("a.txt", "release notes are ready")
+    assert store.inbox() == ("a.txt", "b.txt")
+    assert store.message("a.txt") == "release notes are ready"
+    for name in ("a.txt", "b.txt", "gone.txt"):
+        store.clear(name)
     assert store.inbox() == ()
     assert list(tmp_path.iterdir()) == [store.inbox_path]  # no temp files either
-    assert not any(store.inbox_path.iterdir())
 
 
 def test_lines_are_appended_to_the_log_and_read_back(tmp_path: Path) -> None:
