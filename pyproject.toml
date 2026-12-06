@@ -79,3 +79,4 @@ impure = [
 # Folder `a` may import folder `b` only when listed here; the declarations must not form a cycle.
 [tool.layout.imports]
 ui = ["core", "win32"]
+win32 = ["core"]  # its types

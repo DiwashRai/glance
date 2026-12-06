@@ -24,9 +24,11 @@ from PySide6.QtGui import QColor, QFont, QGuiApplication, QMouseEvent, QPainter,
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QWidget
 
 from app.core.model import HudSettings, Message
+from app.core.taskbar import Taskbar as Tray
+from app.core.taskbar import taskbars
 from app.counts import Count, CountsFile
 from app.ui import icons, theme
-from app.win32.taskbar import Tray, find_taskbars, lift, light_taskbar
+from app.win32.taskbar import find_taskbars, lift, light_taskbar
 
 TICK_MS = 2000
 GAP = 8  # between the HUD and the tray, in Qt pixels
@@ -75,7 +77,7 @@ class Hud:
         self.timer.start(TICK_MS)
 
     def tick(self) -> None:
-        trays = find_taskbars()
+        trays = taskbars(find_taskbars())
         while len(self.bars) < len(trays):
             self.bars.append(_Bar(self.settings, self.clicked, self.menu))
         showing = [(bar, tray) for bar, tray in zip(self.bars, trays, strict=False) if tray.showing]
