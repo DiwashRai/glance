@@ -1,195 +1,166 @@
-"""Runs what I type against the lists on disk. Plain Python, no Qt, so it's tested like core.
+"""Joins the overlay's rules (`app.core.session`) to glance's files, the clock and herdr. Plain
+Python, no Qt, so it's tested without a screen.
 
-The window calls `open()` each time it's shown, `preview()` as I type, `run()` on Enter, and draws
-the `View` it gets back. `glance` on the command line does the same for one line. A change is
-saved to tasks.md first and only then kept in memory, so what's shown never gets ahead of what's
-saved. The window writes the history (`write_history()`) after drawing, so a failed history
-write can't leave the window showing stale lists.
-
-Messages for me wait in `inbox`, oldest first, read again on each open and whenever the app sees
-the inbox change. The top one is cleared by Enter on an empty line or, if the agent sent it, by
-answering it. Oldest first, so one that comes in while I'm reading goes to the back, and what
-Enter clears is always the one shown.
+Each input is one method: the window calls `open()` each time it's shown, `typed()` as I type,
+`run()` on Enter, `redraw()` for what to draw, and `write_history()` once it has drawn. `glance`
+on the command line does the same for one line. Every rule is in `step`: this only performs the
+commands it returns and feeds the answers back.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, replace
-from datetime import datetime, time
+from datetime import datetime
 from typing import Protocol
 
-from app.core import blocks, events_log, inbox, tasks_md, today
-from app.core.commands import (
-    Applied,
-    Ask,
+from app.core.commands import Preview
+from app.core.herdr import Reach, Reply
+from app.core.model import CommandWords, Message
+from app.core.session import (
+    AppendLog,
+    AskReady,
+    Clocked,
     Command,
-    Preview,
-    Rejected,
-    apply,
-    parse_command,
-    preview,
+    DeleteMessage,
+    Drawn,
+    Edited,
+    Event,
+    HistoryRead,
+    InboxChanged,
+    InboxListed,
+    MessageRead,
+    Opened,
+    Outcome,
+    Ran,
+    ReadClock,
+    ReadHistory,
+    ReadInbox,
+    ReadMessage,
+    ReadStamp,
+    ReadTasks,
+    Ready,
+    Saved,
+    SaveTasks,
+    SendLine,
+    Sent,
+    Session,
+    Stamped,
+    TasksRead,
+    View,
+    outcome,
+    show,
+    show_day,
+    show_inbox,
+    show_preview,
+    step,
+    wall_times,
 )
-from app.core.model import AGENT, CommandWords, Event, Lists, Message
-from app.core.stamp import NO_FILE
-from app.core.tasks_md import Snapshot, Unreadable
+from app.core.today import Day
 from app.store import Store
 
 
-@dataclass(frozen=True)
-class View:
-    """What the window shows."""
+class Runner(Protocol):
+    """herdr, run: `app.herdr.Herdr`. Neither call raises."""
 
-    lists: Lists
-    message: str = ""
-    # Shown in red: why tasks.md can't be read (commands are refused until it's fixed), or why a
-    # line couldn't be sent to the agent
-    problem: str = ""
-    accepted: bool = False  # the command ran, so the text box can be cleared
+    def check(self, name: str) -> Reply: ...
 
-
-class Agents(Protocol):
-    """The agents a line can be sent to: herdr's, in the app. Neither call raises: each returns
-    "" when all is well, else why not."""
-
-    def check(self, name: str) -> str: ...
-
-    def send(self, name: str, text: str) -> str: ...
+    def send(self, name: str, line: str) -> Reply: ...
 
 
 class Controller:
     def __init__(
-        self, store: Store, words: CommandWords, now: Callable[[], datetime], agents: Agents
+        self,
+        store: Store,
+        words: CommandWords,
+        now: Callable[[], datetime],
+        reach: Reach,
+        herdr: Runner | None = None,  # only lines that reach the agent through herdr need it
     ) -> None:
         self.store = store
-        self.words = words
         self.now = now
-        self.agents = agents
-        self.agent_checked = False  # this open
-        self.agent_trouble = ""  # what's wrong with the agent, if it's been checked
-        self.lists = Lists()
-        self.stamp = NO_FILE
-        self.problem = ""
-        self.history: tuple[Event, ...] = ()  # the last change's, until they're written
-        self.log: today.Log = today.NOTHING_YET  # events.log as last read, plus what's since
-        self.previewed = ("", Preview())  # the line last previewed, and what it showed
-        self.inbox: tuple[Message, ...] = ()  # messages for me, oldest first, as last read
+        self.herdr = herdr
+        self.session = Session(words, reach)
 
-    def open(self) -> View:
-        """Read tasks.md, events.log and the inbox again: any may have changed since the window
-        was last shown. Whether the agent is running is checked again too, when next needed."""
-        self.read_inbox()
-        self.log = events_log.read_tail(self.store.history())
-        self.agent_checked = False
-        stamp, data = self.store.load()
-        match tasks_md.read(data, stamp):
-            case Snapshot(lists=lists, stamp=stamp):
-                self.lists, self.stamp, self.problem = lists, stamp, ""
-            case Unreadable(message=message, stamp=stamp):
-                self.stamp = stamp
-                self.problem = f"{message}. Commands wait until it's fixed."
-        return View(self.lists, problem=self.problem)
+    @property
+    def words(self) -> CommandWords:
+        return self.session.words
 
-    def read_inbox(self) -> None:
-        names = inbox.message_files(self.store.inbox())
-        self.inbox = tuple(inbox.message(name, self.store.message(name)) for name in names)
+    def open(self) -> Outcome:
+        self.handle(Opened())
+        return outcome(self.session)
 
-    def run(self, text: str) -> View:
-        match parse_command(text, self.words):
-            case Ask(text=asked):
-                return self._ask(asked)
-            case _ if not text.strip():
-                if self.inbox:
-                    self._clear_top()
-                return View(self.lists, problem=self.problem)
-            case command:
-                return self._apply(text, command)
+    def run(self, text: str) -> Outcome:
+        self.handle(Ran(text))
+        return outcome(self.session)
 
-    def _ask(self, text: str) -> View:
-        """Typed into the agent's pane. Only spaces send nothing, but clear the line like a sent
-        one. If it can't be sent, the line stays, to send again."""
-        if not text:
-            return View(self.lists, problem=self.problem, accepted=True)
-        why = self.agents.send(AGENT, text)
-        self.agent_checked, self.agent_trouble = True, why
-        if why:
-            return View(self.lists, problem=why)
-        if self.inbox and self.inbox[0].sender == AGENT:  # answered, so read
-            self._clear_top()
-        return View(self.lists, f"sent to {AGENT}", self.problem, accepted=True)
+    def typed(self, text: str) -> Preview:
+        self.handle(Edited(text, self.now()))
+        return show_preview(self.session)
 
-    def _clear_top(self) -> None:
-        self.store.clear(self.inbox[0].key)
-        self.inbox = self.inbox[1:]
+    def inbox_changed(self) -> tuple[Message, ...]:
+        self.handle(InboxChanged())
+        return show_inbox(self.session)
 
-    def _apply(self, text: str, command: Command) -> View:
-        if self.store.stamp() != self.stamp:
-            view = self.open()
-            return View(view.lists, "tasks.md changed, run it again", view.problem)
-        if self.problem:
-            return View(self.lists, problem=self.problem)
+    def inbox(self) -> tuple[Message, ...]:
+        return show_inbox(self.session)
+
+    def redraw(self, typed: str) -> View:
+        """All the window shows, with the line `typed` previewed. It reads no file, so the error
+        hook can call it."""
+        day = self.day()
+        self.typed(typed)
+        return show(self.session, day)
+
+    def day(self) -> Day:
+        """The Today card, as of now."""
         now = self.now()
-        if self._moved_on(text, now):
-            said = f"it's {now:%H:%M} now, which changes what that does: check, then run it again"
-            return View(self.lists, said)
-        match apply(self.lists, command, now):
-            case Rejected(reason=reason):
-                return View(self.lists, reason)
-            case Applied(lists=lists, events=events, message=message):
-                self.stamp = self.store.save(tasks_md.render(lists))
-                self.lists = lists
-                self.history = events
-                self.log = today.logged(self.log, events)
-                return View(lists, message, accepted=True)
-
-    def preview(self, text: str) -> Preview:
-        """What the line being typed will do, worked out on each key press. For the agent, the note
-        names it, or says what's wrong; herdr is only asked once per open."""
-        shown = preview(text, self.words, self.lists, self.now())
-        if shown.to_agent:
-            why = self._trouble()
-            shown = replace(shown, note=why or shown.note, trouble=bool(why))
-        self.previewed = (text, shown)
-        return shown
-
-    def _trouble(self) -> str:
-        if not self.agent_checked:
-            self.agent_checked, self.agent_trouble = True, self.agents.check(AGENT)
-        return self.agent_trouble
-
-    def _moved_on(self, text: str, now: datetime) -> bool:
-        """Whether what was shown for this line has changed with the clock alone: at 08:59, `9`
-        is 09:00, but at 09:01 it's 21:00, which may cut a different block. The preview's plan
-        is compared too, as the note doesn't show times."""
-        shown_for, shown = self.previewed
-        return shown_for == text and preview(text, self.words, self.lists, now) != shown
-
-    def day(self) -> today.Day:
-        """What I've been on today, up to now. If writing the history fails, this shows the
-        last change until the next open re-reads events.log."""
-        now = self.now()
-        planned = enumerate(blocks.planned(self.lists.plan, now.date()), start=1)
-        slots = tuple(
-            today.Slot(number, block, _at(now, block.start), _at(now, block.end))
-            for number, block in planned
-            if _exists(now, block.start) and _exists(now, block.end)
-        )
-        return today.day(self.log, now, _at(now, time()), self.lists.active, slots)
+        zoned = {wall: wall.astimezone() for wall in wall_times(self.session, now.date())}
+        return show_day(self.session, now, zoned)
 
     def write_history(self) -> None:
-        """Append the last change's events to events.log."""
-        events, self.history = self.history, ()
-        self.store.append([events_log.line(event) for event in events])
+        """Appends the last change's events to events.log."""
+        # Kept before the write is tried, the one session kept before its command succeeds: a
+        # write that failed half-way would repeat lines if it were tried again
+        self.session, commands = step(self.session, Drawn())
+        for command in commands:
+            self.perform(command)
 
+    def handle(self, event: Event) -> None:
+        session, events = self.session, [event]
+        while events:
+            session, commands = step(session, events.pop(0))
+            for command in commands:
+                events += self.perform(command)
+        self.session = session  # kept only after every command has succeeded
 
-def _exists(now: datetime, clock: time) -> bool:
-    """False for a time in the hour the clocks skip, the night they go forward. A block that
-    starts or ends then is left off the card that night; it keeps its number for unblock."""
-    wall = datetime.combine(now.date(), clock)
-    return _at(now, clock).replace(tzinfo=None) == wall
+    def perform(self, command: Command) -> tuple[Event, ...]:
+        match command:
+            case ReadInbox(opening=opening):
+                return (InboxListed(self.store.inbox(), opening),)
+            case ReadMessage(name=name):
+                return (MessageRead(name, self.store.message(name)),)
+            case ReadHistory():
+                return (HistoryRead(self.store.history()),)
+            case ReadTasks():
+                return (TasksRead(*self.store.load()),)
+            case ReadStamp(run=run):
+                return (Stamped(run, self.store.stamp()),)
+            case ReadClock(run=run):
+                return (Clocked(run, self.now()),)
+            case SaveTasks(text=text):
+                return (Saved(self.store.save(text)),)
+            case AppendLog(lines=lines):
+                self.store.append(lines)
+                return ()
+            case DeleteMessage(name=name):
+                self.store.clear(name)
+                return ()
+            case AskReady(name=name):
+                return (Ready(self._herdr().check(name)),)
+            case SendLine(name=name, line=line):
+                return (Sent(self._herdr().send(name, line)),)
 
-
-def _at(now: datetime, clock: time) -> datetime:
-    """That time on now's day, with the UTC offset it has then, which isn't now's on the day the
-    clocks change. That takes the zone's rules, so it's worked out here, not in core."""
-    return datetime.combine(now.date(), clock).astimezone()
+    def _herdr(self) -> Runner:
+        if self.herdr is None:
+            raise AssertionError("step asks herdr only when lines reach the agent through it")
+        return self.herdr

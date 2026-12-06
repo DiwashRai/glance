@@ -23,6 +23,7 @@ from typing import cast
 from app.config import default_config, load_settings
 from app.controller import Controller
 from app.core.commands import Rejected
+from app.core.herdr import CommandLine
 from app.core.inbox import file_name, message_text
 from app.core.listing import listing
 from app.core.skill import skill
@@ -54,7 +55,7 @@ def run(argv: list[str], now: Callable[[], datetime]) -> int:
         return 0
     if args.sender:
         return _tell(Store(settings.data_folder), args.sender, line, now())
-    controller = Controller(Store(settings.data_folder), settings.words, now, _NotSent())
+    controller = Controller(Store(settings.data_folder), settings.words, now, CommandLine())
     opened = controller.open()
     if opened.problem:
         print(opened.problem, file=sys.stderr)
@@ -108,16 +109,6 @@ def _name(text: str) -> str:
     if not text.strip():
         raise argparse.ArgumentTypeError("give your name, like chief")
     return text.strip()
-
-
-class _NotSent:
-    """A line for an agent (spaces first) isn't sent from here: agents have their own ways."""
-
-    def check(self, name: str) -> str:
-        return f"lines for {name} aren't sent from the command line"
-
-    def send(self, name: str, text: str) -> str:
-        return self.check(name) if text else ""
 
 
 def _now() -> datetime:

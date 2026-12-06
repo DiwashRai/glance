@@ -3,9 +3,11 @@ from pathlib import Path
 
 import pytest
 
-from app.controller import Controller, View
+from app.controller import Controller
+from app.core.herdr import Answer, Reply, ViaHerdr
 from app.core.inbox import file_name
 from app.core.model import CommandWords, Idle, Lists, ParkedTask, Queued, Task
+from app.core.session import Outcome
 from app.core.tasks_md import render
 from app.core.today import Span
 from app.store import Store
@@ -21,19 +23,23 @@ class Agents:
         self.asked = 0  # how many times it was asked who's running
         self.sent: list[tuple[str, str]] = []
 
-    def check(self, name: str) -> str:
+    def check(self, name: str) -> Reply:
         self.asked += 1
-        return "" if name in self.up else f"{name} isn't running"
+        return self._reply(name)
 
-    def send(self, name: str, text: str) -> str:
-        if name not in self.up:
-            return f"{name} isn't running"
-        self.sent.append((name, text))
-        return ""
+    def send(self, name: str, line: str) -> Reply:
+        if name in self.up:
+            self.sent.append((name, line))
+        return self._reply(name)
+
+    def _reply(self, name: str) -> Reply:
+        if name in self.up:
+            return Answer(0, "", "")
+        return Answer(1, "", '{"error": {"code": "agent_not_found", "message": "x"}}')
 
 
 def controller(folder: Path, agents: Agents | None = None) -> Controller:
-    return Controller(Store(folder), CommandWords(), lambda: NOW, agents or Agents())
+    return Controller(Store(folder), CommandWords(), lambda: NOW, ViaHerdr(), agents or Agents())
 
 
 def test_a_command_is_saved_then_shown_then_logged(tmp_path: Path) -> None:
@@ -42,7 +48,7 @@ def test_a_command_is_saved_then_shown_then_logged(tmp_path: Path) -> None:
     glance.open()
     view = glance.run("s 1")
     said = "switched to fix the build"
-    assert view == View(Lists(Task("fix the build"), ()), said, accepted=True)
+    assert view == Outcome(Lists(Task("fix the build"), ()), said, accepted=True)
     assert controller(tmp_path).open().lists == view.lists  # saved: a fresh start sees it
     assert not (tmp_path / "events.log").exists()  # history is written after drawing
     assert glance.day().spans == (Span("fix the build", NOW, NOW, going=True),)  # already
@@ -55,7 +61,7 @@ def test_a_command_is_saved_then_shown_then_logged(tmp_path: Path) -> None:
 def test_a_rejection_changes_nothing_and_keeps_the_text(tmp_path: Path) -> None:
     glance = controller(tmp_path)
     glance.open()
-    assert glance.run("done") == View(Lists(), "nothing is active")
+    assert glance.run("done") == Outcome(Lists(), "nothing is active")
     assert not (tmp_path / "tasks.md").exists()
 
 
@@ -63,10 +69,11 @@ def test_spaces_first_send_the_line_to_an_agent_and_nothing_else(tmp_path: Path)
     agents = Agents("chief")
     glance = controller(tmp_path, agents)
     glance.open()
-    assert glance.run(" done") == View(Lists(), "sent to chief", accepted=True)
+    assert glance.run(" done") == Outcome(Lists(), "sent to chief", accepted=True)
     assert glance.run("   ask backend for the API ").message == "sent to chief"
-    assert agents.sent == [("chief", "done"), ("chief", "ask backend for the API")]
-    assert glance.run("   ") == View(Lists(), accepted=True)  # only spaces: nothing sent
+    said = [("chief", "[via glance] done"), ("chief", "[via glance] ask backend for the API")]
+    assert agents.sent == said
+    assert glance.run("   ") == Outcome(Lists(), accepted=True)  # only spaces: nothing sent
     assert not (tmp_path / "tasks.md").exists()
 
 
@@ -80,13 +87,13 @@ def test_enter_on_an_empty_line_clears_the_top_message_and_so_does_answering_it(
     glance = controller(tmp_path, agents)
     glance.open()
     glance.run(" hi")  # the script's is on top: a line to the agent doesn't answer it
-    assert [message.text for message in glance.inbox] == ["message 0", "message 1", "message 2"]
+    assert [message.text for message in glance.inbox()] == ["message 0", "message 1", "message 2"]
     glance.run("")
     glance.run(" yes, post them")
     assert [store.message(name) for name in store.inbox()] == ["message 2"]  # gone from disk too
     agents.up.discard("chief")
     glance.run(" not sent")  # so not answered
-    assert len(glance.inbox) == 1
+    assert len(glance.inbox()) == 1
 
 
 def test_the_inbox_shows_message_files_oldest_first_and_opens_nothing_else(
@@ -99,7 +106,7 @@ def test_the_inbox_shows_message_files_oldest_first_and_opens_nothing_else(
     (store.inbox_path / f"{file_name('chief', NOW)}.tmp").mkdir()
     glance = controller(tmp_path)
     glance.open()
-    shown = [(message.sender, message.at, message.text) for message in glance.inbox]
+    shown = [(message.sender, message.at, message.text) for message in glance.inbox()]
     assert shown == [("backup-script", "09:58", "first"), ("chief", "10:01", "second")]
 
 
@@ -107,14 +114,14 @@ def test_an_agent_that_isnt_running_is_shown_in_red_and_keeps_the_line(tmp_path:
     agents = Agents()
     glance = controller(tmp_path, agents)
     glance.open()
-    shown = glance.preview(" move deep work to 3pm")
+    shown = glance.typed(" move deep work to 3pm")
     assert (shown.note, shown.trouble) == ("chief isn't running", True)
-    glance.preview(" move deep work to 3pm!")
+    glance.typed(" move deep work to 3pm!")
     assert agents.asked == 1  # herdr is asked once per open, not per key
-    assert glance.run(" move deep work") == View(Lists(), problem="chief isn't running")
+    assert glance.run(" move deep work") == Outcome(Lists(), problem="chief isn't running")
     agents.up.add("chief")
     glance.open()  # started since: the next open asks again
-    shown = glance.preview(" hi")
+    shown = glance.typed(" hi")
     assert (shown.note, shown.trouble) == ("chief", False)
 
 
@@ -124,16 +131,16 @@ def test_a_line_that_means_something_else_by_enter_isnt_run(tmp_path: Path) -> N
     plan = f"# Today {NOW.date().isoformat()}\n- 09:00-10:00 deep\n- 21:00-22:00 deep\n"
     (tmp_path / "tasks.md").write_text(plan, encoding="utf-8")
     clock = [NOW.replace(hour=8, minute=59)]
-    glance = Controller(Store(tmp_path), CommandWords(), lambda: clock[0], Agents())
+    glance = Controller(Store(tmp_path), CommandWords(), lambda: clock[0], ViaHerdr(), Agents())
     glance.open()
-    assert glance.preview("review 9 for 1h").note == "replaces deep"
+    assert glance.typed("review 9 for 1h").note == "replaces deep"
     clock[0] = NOW.replace(hour=9, minute=1)
     view = glance.run("review 9 for 1h")
     assert view.message.startswith("it's 09:01 now, which changes what that does")
-    assert glance.preview("review 9 for 1h").note == "replaces deep"
+    assert glance.typed("review 9 for 1h").note == "replaces deep"
     assert glance.run("review 9 for 1h").message == "planned review 21:00-22:00 · replaces deep"
     clock[0] = NOW.replace(hour=23, minute=59)
-    glance.preview("call 2pm for 1h")
+    glance.typed("call 2pm for 1h")
     clock[0] += timedelta(minutes=2)  # tomorrow: a block then, not the one today it showed
     assert glance.run("call 2pm for 1h").message.startswith("it's 00:01 now")
 
@@ -144,7 +151,7 @@ def test_a_failed_save_leaves_memory_unchanged(tmp_path: Path) -> None:
     (tmp_path / "tasks.md.tmp").mkdir()  # the save's temp file can't be written
     with pytest.raises(OSError):
         glance.run("new lost")
-    assert glance.lists == Lists()
+    assert glance.session.lists == Lists()
     (tmp_path / "tasks.md.tmp").rmdir()
     assert glance.run("new kept").message.startswith("added kept")  # no false "tasks.md changed"
 
@@ -155,7 +162,7 @@ def test_an_edit_after_opening_reloads_instead_of_guessing(tmp_path: Path) -> No
     glance.run("new first")
     (tmp_path / "tasks.md").write_text("# Active\n- edited by hand\n", encoding="utf-8")
     view = glance.run("done")
-    assert view == View(Lists(Task("edited by hand"), ()), "tasks.md changed, run it again")
+    assert view == Outcome(Lists(Task("edited by hand"), ()), "tasks.md changed, run it again")
     assert glance.run("done").message == "finished edited by hand"
 
 
@@ -175,7 +182,7 @@ def test_an_unreadable_file_refuses_commands_until_fixed(
     assert glance.run("done").problem.startswith(problem)
     assert (tmp_path / "tasks.md").read_bytes() == content
     (tmp_path / "tasks.md").write_text("# Active\n- fixed\n", encoding="utf-8")
-    assert glance.run("done") == View(Lists(Task("fixed"), ()), "tasks.md changed, run it again")
+    assert glance.run("done") == Outcome(Lists(Task("fixed"), ()), "tasks.md changed, run it again")
     assert glance.run("done").lists == Lists(Idle(), ())
 
 
@@ -186,3 +193,29 @@ def test_todays_blocks_are_put_on_the_clock(tmp_path: Path) -> None:
     (slot,) = glance.day().slots
     assert (slot.number, slot.block.what, slot.start.hour) == (1, "deep work", 14)
     assert slot.end - slot.start == timedelta(hours=1)
+
+
+def test_a_failed_history_write_is_dropped_not_tried_again(tmp_path: Path) -> None:
+    """Tried again, a write that failed half-way would repeat lines."""
+    glance = controller(tmp_path)
+    glance.open()
+    glance.run("new kept")
+    (tmp_path / "events.log").mkdir()  # can't be appended to
+    with pytest.raises(OSError):
+        glance.write_history()
+    (tmp_path / "events.log").rmdir()
+    glance.write_history()
+    assert not (tmp_path / "events.log").exists()
+
+
+def test_a_redraw_reads_no_file(tmp_path: Path) -> None:
+    """So the error hook can redraw while the files can't be read."""
+    glance = controller(tmp_path)
+    glance.run("new kept")
+    (tmp_path / "tasks.md").unlink()
+    (tmp_path / "tasks.md").mkdir()  # reading it would fail
+    view = glance.redraw("new")
+    assert (view.lists.parked[0].task.title, view.message) == (
+        "kept",
+        "added kept to the queue as 1 · s 1 to start it",
+    )

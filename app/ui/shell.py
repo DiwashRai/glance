@@ -35,9 +35,9 @@ class Shell:
         self.kept = QSettings("glance", "glance")  # what's picked from the menu, in the registry
         picked = {key: self._kept(key, options) for key, _, options in CHOICES}
         menu = _menu(self.window, picked, self._picked)
-        self.hud = Hud(hud, lambda: controller.inbox, counts_file, self.window.open, menu)
+        self.hud = Hud(hud, controller.inbox, counts_file, self.window.open, menu)
         self.hud.picked = picked
-        controller.read_inbox()  # which creates the folder, to watch
+        controller.inbox_changed()  # read again, which creates the folder, to watch
         self.watcher = QFileSystemWatcher([str(controller.store.inbox_path)])
         self.watcher.directoryChanged.connect(self._inbox_changed)
         self.hotkey = Hotkey(self.window.pressed)
@@ -64,9 +64,9 @@ class Shell:
 
     def _inbox_changed(self, _folder: str) -> None:
         """A message came, or one was cleared: the HUD, and the overlay if it's open, show it."""
-        self.controller.read_inbox()
+        inbox = self.controller.inbox_changed()
         self.hud.tick()
-        self.window.show_inbox()
+        self.window.show_inbox(inbox)
 
     def _kept(self, key: str, options: tuple[tuple[str, str], ...]) -> str:
         """As last picked, or the default: also for a registry edited by hand."""
