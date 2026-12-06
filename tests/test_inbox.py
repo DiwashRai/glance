@@ -3,7 +3,15 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from app.core.commands import Rejected
-from app.core.inbox import MESSAGE_MOST, file_name, message, message_files, message_text
+from app.core.inbox import (
+    MESSAGE_MOST,
+    InboxCard,
+    file_name,
+    inbox_card,
+    message,
+    message_files,
+    message_text,
+)
 from app.core.model import Message
 
 AT = datetime(2026, 10, 19, 12, 41, 0, 123456, tzinfo=timezone(timedelta(hours=1)))
@@ -42,3 +50,17 @@ def test_only_message_files_are_kept_in_their_order() -> None:
 )
 def test_a_message_is_one_short_line(line: str, text: str | Rejected) -> None:
     assert message_text(line) == text
+
+
+def test_the_card_shows_the_oldest_and_how_many_are_waiting() -> None:
+    first = Message("chief", "12:41", "post them?", NAME)
+    later = Message("backup-script", "12:50", "done", "b")
+    assert inbox_card((first,)) == InboxCard("● FROM CHIEF", "12:41", "", "post them?", True)
+    assert inbox_card((first, later, later)) == InboxCard(
+        "● FROM CHIEF", "12:41", "1 of 3", "post them?", True
+    )
+    # Only the agent can be answered
+    assert inbox_card((later, first)) == InboxCard(
+        "● FROM BACKUP-SCRIPT", "12:50", "1 of 2", "done", False
+    )
+    assert inbox_card(()) is None

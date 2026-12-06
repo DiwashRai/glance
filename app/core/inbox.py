@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from dataclasses import dataclass
 from datetime import datetime
 
 from app.core.commands import Rejected
-from app.core.model import Message
+from app.core.model import AGENT, Message
 
 # The date, the hour and minute, the seconds and microseconds, then the sender
 MESSAGE_FILE = re.compile(r"\d{8}-(\d\d)(\d\d)\d{8}-(.+)\.txt")
@@ -34,6 +35,29 @@ def message(name: str, text: str) -> Message:
     if not found:
         raise ValueError(f"{name!r} isn't a message file")
     return Message(found[3], f"{found[1]}:{found[2]}", text, name)
+
+
+@dataclass(frozen=True)
+class InboxCard:
+    """The oldest message for me, as its card shows it."""
+
+    sender: str  # "● FROM CHIEF"
+    at: str
+    count: str  # "1 of 3", or "" when it's the only one
+    text: str
+    reply: bool  # offered only to the agent, the one sender that lines can go to
+
+
+def inbox_card(inbox: tuple[Message, ...]) -> InboxCard | None:
+    """None while there are no messages: the card is hidden."""
+    match inbox:
+        case (top, *rest):
+            count = f"1 of {len(inbox)}" if rest else ""
+            return InboxCard(
+                f"● from {top.sender}".upper(), top.at, count, top.text, top.sender == AGENT
+            )
+        case _:
+            return None
 
 
 def message_text(line: str) -> str | Rejected:
