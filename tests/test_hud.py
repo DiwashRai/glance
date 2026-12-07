@@ -1,15 +1,27 @@
-"""The HUD, through its controller, with Windows and the counts file faked."""
+"""The HUD, through its controller, with Windows and the providers faked."""
 
 from datetime import UTC, datetime
 from pathlib import Path
 
-import msgspec
 import pytest
 
 from app.controller import Controller, HudController
+from app.core.collector import Counted, Entry, Failed, Thresholds
 from app.core.counts import Count
 from app.core.herdr import ViaHerdr
-from app.core.hud import Dot, Hud, Icon, Label, NoCounts, Row, Shown, show_row
+from app.core.hud import (
+    Dot,
+    Hud,
+    HudView,
+    Icon,
+    Item,
+    Label,
+    NoCounts,
+    NotYet,
+    Row,
+    Shown,
+    show_row,
+)
 from app.core.model import CommandWords, Message
 from app.core.taskbar import Found, Rect
 from app.herdr import Herdr
@@ -19,36 +31,35 @@ NOW = datetime(2026, 10, 17, 9, 58, 40, tzinfo=UTC)
 SCREEN = Rect(0, 0, 1920, 1080)
 SHOWING = (Found(Rect(0, 1032, 1920, 1080), SCREEN, topmost=True, tray_left=1700),)
 HIDDEN = (Found(Rect(0, 1032, 1920, 1080), SCREEN, topmost=False, tray_left=1700),)
-DATA = b'{"f": [["mail", "mail", 18, 2]]}'
+THRESHOLDS = Thresholds(low=5, medium=10, high=20)
+ENTRIES = (Entry("mail", "mail", THRESHOLDS), Entry("jira", "J", THRESHOLDS))
+MAIL = Shown(Icon("mail"), "18", True, "high", "mail: 18")
+JIRA = Shown(Icon("J"), "2", True, "calm", "jira: 2")
 
 
 class Windows:
-    """The taskbars, the counts file and the kept choices, with each read written down."""
+    """The taskbars and the kept choices, with each read and each entry asked written down."""
 
     def __init__(
-        self,
-        kept: dict[str, str],
-        found: tuple[Found, ...] = SHOWING,
-        light: bool = True,
-        data: tuple[bytes, ...] = (DATA,),
+        self, kept: dict[str, str], found: tuple[Found, ...] = SHOWING, light: bool = True
     ) -> None:
         self.choices = kept
         self.found = found
         self.light = light
-        self.data = list(data)
         self.read: list[str] = []
+        self.asked: list[int] = []
+        self.fail_next = False
 
     def find_taskbars(self) -> tuple[Found, ...]:
+        if self.fail_next:
+            self.fail_next = False
+            raise OSError("no taskbars")
         self.read.append("taskbars")
         return self.found
 
     def light_taskbar(self) -> bool:
         self.read.append("theme")
         return self.light
-
-    def counts(self) -> bytes:
-        self.read.append("counts")
-        return self.data.pop(0) if len(self.data) > 1 else self.data[0]  # the last one stays
 
     def kept(self, key: str) -> str:
         return self.choices.get(key, "")
@@ -59,11 +70,11 @@ class Windows:
 
 def hud(folder: Path, windows: Windows) -> HudController:
     overlay = Controller(Store(folder), CommandWords(), lambda: NOW, ViaHerdr(), Herdr(()))
-    return HudController(overlay, windows, windows.counts, windows, "icons")
+    return HudController(overlay, windows, windows.asked.append, windows, "icons", ENTRIES)
 
 
-EVERY = ["taskbars", "theme", "counts"]
-NO_THEME = ["taskbars", "counts"]
+EVERY = ["taskbars", "theme"]
+NO_THEME = ["taskbars"]
 
 
 @pytest.mark.parametrize(
@@ -107,13 +118,55 @@ def test_the_menu_ticks_what_is_in_use_and_a_pick_is_kept_then_drawn(tmp_path: P
     assert windows.choices["theme"] == "dark" and row and not row.light
 
 
-def test_a_bad_counts_file_is_reported_once(tmp_path: Path) -> None:
-    glance = hud(tmp_path, Windows({}, data=(DATA, b"not json", b"not json")))
-    glance.tick()
-    with pytest.raises(msgspec.DecodeError):
-        glance.tick()
-    row = glance.tick().row
-    assert row and row.items == (NoCounts("no counts yet"),)
+def items(view: HudView) -> tuple[Item, ...]:
+    assert view.row
+    return view.row.items
+
+
+def test_every_entry_is_asked_at_start_up_and_shows_once_it_answers(tmp_path: Path) -> None:
+    windows = Windows({})
+    glance = hud(tmp_path, windows)
+    glance.start()
+    assert windows.asked == [0, 1]
+    assert items(glance.tick()) == (NoCounts("no counts yet"),)
+    assert items(glance.fetched(1, Counted(2))) == (JIRA,)  # the second answers first
+    assert items(glance.fetched(0, Counted(18))) == (MAIL, JIRA)  # in config order
+
+
+def test_an_entry_still_being_asked_is_not_asked_again(tmp_path: Path) -> None:
+    windows = Windows({})
+    glance = hud(tmp_path, windows)
+    glance.start()
+    glance.fetched(1, Counted(2))
+    glance.due()
+    assert windows.asked == [0, 1, 1]
+    glance.due()  # both are being asked now
+    assert windows.asked == [0, 1, 1]
+
+
+def test_a_failed_entry_shows_as_failed_and_its_reason_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    glance = hud(tmp_path, Windows({}))
+    glance.start()
+    with caplog.at_level("WARNING", logger="glance.hud"):
+        shown = items(glance.fetched(1, Failed("Jira: TimeoutError: ")))
+    assert shown == (Shown(Icon("J"), "!", True, "very high", "jira: failed"),)
+    assert [(log.name, log.getMessage()) for log in caplog.records] == [
+        ("glance.hud", "jira failed: Jira: TimeoutError: ")
+    ]
+
+
+def test_a_count_is_kept_when_the_tick_after_it_fails(tmp_path: Path) -> None:
+    windows = Windows({})
+    glance = hud(tmp_path, windows)
+    glance.start()
+    windows.fail_next = True
+    with pytest.raises(OSError, match="no taskbars"):
+        glance.fetched(0, Counted(18))
+    assert items(glance.tick()) == (MAIL,)
+    glance.due()
+    assert windows.asked == [0, 1, 0]  # and it can be asked again
 
 
 def message(sender: str) -> Message:
@@ -128,7 +181,7 @@ def test_the_row_is_the_dot_then_each_count_or_a_tick_when_there_is_nothing() ->
         Count("prs", "P", 2, 0),
     )
     several = (message("chief"), message("ops"), message("ci"))
-    assert show_row(Hud(counts=counts), False, several).items == (
+    assert show_row(Hud(counts=(NotYet(), *counts)), False, several).items == (
         Dot("a message from chief, and 2 more · open glance to read"),
         Shown(Icon("mail"), "18", True, "high", "mail: 18"),
         Shown(Icon("J"), "!", True, "very high", "jira: failed"),
@@ -139,4 +192,5 @@ def test_the_row_is_the_dot_then_each_count_or_a_tick_when_there_is_nothing() ->
         Dot("a message from chief · open glance to read"),
         Shown(Label("mail"), "18", True, "high", "mail: 18"),
     )
-    assert show_row(Hud(look="native"), False, ()) == Row(False, True, (NoCounts("no counts yet"),))
+    waiting = Hud(look="native", counts=(NotYet(),))
+    assert show_row(waiting, False, ()) == Row(False, True, (NoCounts("no counts yet"),))

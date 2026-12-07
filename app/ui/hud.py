@@ -11,6 +11,9 @@ Every 2 seconds, and when a monitor comes or goes, it finds the taskbars showing
 and lifts itself back above them. One hides with its taskbar (a full-screen video or game on
 that monitor, or auto-hide). It only redraws when what it shows has changed. A click on any of
 them opens the overlay; a right-click shows the tray icon's menu.
+
+The counts are fetched when it starts and every `fetch_minutes`, off the Qt thread. Each entry is
+drawn as soon as its own answer comes back.
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
+from PySide6.QtCore import QObject, QPoint, QRect, QRectF, Qt, QTimer, Slot
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QMouseEvent, QPainter, QScreen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QWidget
 
@@ -26,6 +29,7 @@ from app.controller import HudController
 from app.core.hud import Dot, HudView, Icon, Item, Key, Label, Level, NoCounts, Row, Shown, Symbol
 from app.core.taskbar import Taskbar
 from app.ui import icons, theme
+from app.ui.fetcher import Fetcher
 from app.win32.taskbar import lift
 
 TICK_MS = 2000
@@ -35,26 +39,55 @@ SIZE = 17  # the numbers' text, in Qt pixels; the icons are a little bigger
 BADGE = 12  # a tray-native badge's text
 
 
-class Hud:
+class Hud(QObject):
     """A bar on each taskbar, all showing the same. A bar is made when a taskbar first appears,
-    and hides with it."""
+    and hides with it. A `QObject`, made on the Qt thread, so a finished fetch reaches `fetched`
+    there."""
 
-    def __init__(self, controller: HudController, clicked: Callable[[], None], menu: QMenu) -> None:
+    def __init__(
+        self,
+        controller: HudController,
+        clicked: Callable[[], None],
+        menu: QMenu,
+        fetcher: Fetcher,
+        fetch_minutes: int,
+    ) -> None:
+        super().__init__()
         self.controller = controller
         self.clicked = clicked
         self.menu = menu
+        self.fetcher = fetcher
+        self.fetch_minutes = fetch_minutes
         self.bars: list[_Bar] = []
         self.timer = QTimer()
         self.timer.timeout.connect(self.tick)
+        self.due_timer = QTimer()
+        self.due_timer.timeout.connect(controller.due)
+        fetcher.finished.connect(self.fetched, Qt.ConnectionType.QueuedConnection)
 
     def start(self) -> None:
-        """The first check runs once the app is running, so a problem in it (a bad counts file,
-        say) is shown in the overlay instead of stopping glance from starting."""
+        """The first fetch and check run once the app is running, so a problem in them (a failed
+        taskbar read, say) is shown in the overlay instead of stopping glance from starting."""
+        QTimer.singleShot(0, self.controller.start)
         QTimer.singleShot(0, self.tick)
         self.timer.start(TICK_MS)
+        self.due_timer.start(self.fetch_minutes * 60_000)
 
     def tick(self) -> None:
         self._draw(self.controller.tick())
+
+    @Slot(int)
+    def fetched(self, index: int) -> None:
+        """An entry's job is done. Its result is stored and drawn before a job's own error (a
+        glance bug) is raised, so the entry can be asked again."""
+        result, error = self.fetcher.take(index)
+        self._draw(self.controller.fetched(index, result))
+        if error:
+            raise error
+
+    def hide(self) -> None:
+        for bar in self.bars:
+            bar.hide()
 
     def picked(self, key: Key, value: str) -> None:
         self._draw(self.controller.picked(key, value))

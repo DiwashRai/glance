@@ -29,7 +29,7 @@ STAR = (
     ' 2 9.27 8.91 8.26 12 2"/></svg>'
 )
 
-# The HUD's counts (canvas board W9). A collector entry picks one by name (`icon = "mail"`); any
+# The HUD's counts (canvas board W9). An entry picks one by name (`icon = "mail"`); any
 # other icon text is shown as it is, such as a Nerd Font glyph.
 HUD = {  # a thicker line than the overlay's (2.6, not 2), to read on the taskbar
     "todo": (

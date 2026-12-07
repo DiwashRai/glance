@@ -63,21 +63,28 @@ You need [uv](https://docs.astral.sh/uv/). Then:
 scripts\run_glance.cmd
 ```
 
-It installs or updates glance's dependencies, collects the counts once, and starts glance. glance
-refuses to run a second copy, so starting it twice is harmless.
+It installs or updates glance's dependencies and starts glance. glance refuses to run a second copy,
+so starting it twice is harmless.
 
 **Settings.** Keep tracked defaults in `config.toml` and your own settings in `config.local.toml`,
-which git ignores, so your tokens don't block `git pull`. Glance and the collector use
-`config.local.toml` if it exists, else `config.toml`.
+which git ignores, so your tokens don't block `git pull`. Glance uses `config.local.toml` if it
+exists, else `config.toml`.
 
-- `[glance]`: glance's own settings, all optional (see `config.toml`).
-- `[updater]`, `[providers]` and `[[entries]]`: where the counts come from. Each entry's `icon` can
-  be `mail`, `todo`, `jira` or `pr` for an outline icon, or any text, such as a Nerd Font glyph.
+- `[glance]`: glance's own settings, all optional (see `config.toml`). `[glance.hud]`'s
+  `fetch_minutes` is the minutes between fetches of the counts (5 by default, at least 1).
+- `[providers]` and `[[entries]]`: where the counts come from. Each entry's `icon` can be `mail`,
+  `todo`, `jira` or `pr` for an outline icon, or any text, such as a Nerd Font glyph.
 
-**The counts.** `update_status.py` (the collector) asks each provider for its count and writes them
-to `[updater].output_path`, which the HUD reads. It runs once and exits, so schedule
-`scripts\update_status.vbs` (it runs `update_status.cmd` with no window) to keep the counts fresh.
-Run `scripts\update_status.cmd --dry-run` to see what it would write.
+**The counts.** Glance asks each entry's provider when it starts and every `fetch_minutes`. An entry
+appears on the HUD once its first answer comes back. A provider that fails shows as `!`, and the
+reason is in `glance.log`. A mistake in the config stops glance from starting, with a message naming
+it.
+
+**Upgrading from the collector.** Glance used to read counts written by a separate `update_status`
+script. Delete its scheduled task for `update_status.vbs` (Windows would show a "cannot find script
+file" dialog each time it runs), remove the `[updater]` table from `config.local.toml` (glance
+refuses to start with it and names it), and delete the old `logs/` folder and
+`data/status.local.json`.
 
 **Start at login,** with Task Scheduler:
 

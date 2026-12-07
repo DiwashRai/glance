@@ -5,18 +5,18 @@ from pathlib import Path
 import msgspec
 import pytest
 
-from app.config import load_settings
+from app.config import load_settings, read_config
 from app.core.commands import Park, Typed, parse_command
 from app.core.model import CommandWords, HudSettings, LeftOff
 from app.core.prompt import key_hints
-from app.core.settings import Settings, parse
+from app.core.settings import Settings
 
 CONFIG = """\
-[updater]
-output_path = "data/status.json"
-
 [[entries]]
 provider = "x"
+label = "mail"
+icon = "mail"
+thresholds = { low = 1, medium = 5, high = 10 }
 
 [glance]
 data_folder = "data"
@@ -27,7 +27,11 @@ star = ["Highlight"]
 
 [glance.hud]
 labels = "text"
+fetch_minutes = 10
 """
+ENTRY = (
+    '[[entries]]\nprovider = "x"\nlabel = "m"\nicon = ""\nthresholds = {low=1,medium=2,high=3}\n'
+)
 
 
 def test_load_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -36,7 +40,6 @@ def test_load_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         tmp_path / "local" / "glance",
         CommandWords(),
         HudSettings(),
-        tmp_path / "data" / "status.local.json",
     )
 
     monkeypatch.delenv("LOCALAPPDATA")  # a data folder that's given needs none
@@ -44,7 +47,7 @@ def test_load_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path.write_text(CONFIG, encoding="utf-8-sig")  # as Notepad saves it
     words = CommandWords(park=("later",), star=("highlight",))
     assert load_settings(path) == Settings(
-        tmp_path / "data", words, HudSettings(labels="text"), tmp_path / "data" / "status.json"
+        tmp_path / "data", words, HudSettings(labels="text", fetch_minutes=10)
     )
     assert parse_command("later notes", words) == Park(LeftOff("notes"))
     assert parse_command("park notes", words) == Typed("park notes")  # no longer a command word
@@ -64,9 +67,14 @@ def test_load_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         ('[glance.commands]\nnew = ["x\\n"]\n', "$.glance.commands.new"),
         ("[glance]\ndata_dir = 'x'\n", "data_dir"),
         ('[glance.commands]\npark = ["park", "S"]\n', "'s' is used by both park and switch"),
+        ('[updater]\noutput_path = "data/status.json"\n', "updater"),
+        ("[glance.hud]\nfetch_minutes = 0\n", "$.glance.hud.fetch_minutes"),
+        (ENTRY + 'colour = "red"\n', "colour"),
     ],
 )
-def test_bad_values_name_the_problem(text: str, error: str) -> None:
+def test_bad_values_name_the_problem(tmp_path: Path, text: str, error: str) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(text, encoding="utf-8")
     with pytest.raises(msgspec.ValidationError) as raised:
-        parse(text)
+        read_config(path)
     assert error in str(raised.value)

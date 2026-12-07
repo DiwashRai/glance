@@ -1,14 +1,17 @@
-"""Where counts come from. Each provider is a `count` function, taking its `[providers.<name>]`
-table and the entry's requests, which it checks itself."""
+"""Where counts come from. Each provider has a `parse`, which checks its `[providers.<name>]`
+table and an entry's requests and returns the job that asks the provider."""
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
+
+from app.config import Table
+from app.core.collector import Job
 
 from . import dummy, github_gh, jira, outlook_emails, todoist
 
-COUNTS: dict[str, Callable[[Mapping[str, object], Sequence[Mapping[str, object]]], int]] = {
-    "dummy": dummy.count,
-    "github-gh": github_gh.count,
-    "jira": jira.count,
-    "outlook": outlook_emails.count,
-    "todoist": todoist.count,
+PARSERS: dict[str, Callable[[Table, Sequence[Table]], Job]] = {
+    "dummy": dummy.parse,
+    "github-gh": github_gh.parse,
+    "jira": jira.parse,
+    "outlook": outlook_emails.parse,
+    "todoist": todoist.parse,
 }

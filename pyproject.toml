@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "glance"
 version = "0.1.0"
-description = "A task overlay and a taskbar HUD of glanceable counts, with their collector."
+description = "A task overlay and a taskbar HUD of glanceable counts."
 readme = "README.md"
 requires-python = ">=3.12"
 keywords = ["notifications", "taskbar", "desktop", "tasks"]
@@ -19,10 +19,9 @@ dev = ["complexipy>=9.0.0", "pre-commit", "pyright", "pytest", "ruff"]
 
 [project.scripts]
 glance = "glance_cli:main"
-glance-collector = "update_status:main"
 
 [tool.setuptools]
-py-modules = ["glance", "glance_cli", "update_status"]
+py-modules = ["glance", "glance_cli"]
 
 [tool.setuptools.packages.find]
 include = ["app*"]
@@ -56,8 +55,7 @@ select = [
 fixable = ["ALL"]
 
 [tool.ruff.lint.per-file-ignores]
-# Entry points: the one place a broad except or print is allowed.
-"update_status.py" = ["BLE001", "T201"]
+# Entry points: the one place a print is allowed.
 "glance_cli.py" = ["T201"]
 "scripts/*.py" = ["T201"]
 "tests/*.py" = ["ARG"]

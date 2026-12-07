@@ -1,16 +1,12 @@
 """Glance's settings, from the `[glance]` table of the TOML config file. config.toml lists every
 key, commented out, with its default. `app.config` reads the file and the environment.
 
-The counts the HUD shows come from where the collector writes them: `[updater].output_path`.
-
-Every key has a default, and empty text means all defaults. msgspec does the checking: any bad or
-unknown value under `[glance]` raises `msgspec.ValidationError` naming the key. The other tables
-in the file belong to the collector (`update_status.py`).
+Every key has a default, and an empty table means all defaults. msgspec does the checking: any bad
+or unknown value under `[glance]` raises `msgspec.ValidationError` naming the key.
 """
 
 from __future__ import annotations
 
-import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -58,6 +54,7 @@ class _Commands(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
 
 class _Hud(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     labels: Literal["icons", "text"] = "icons"
+    fetch_minutes: Annotated[int, msgspec.Meta(ge=1)] = 5
 
 
 class Glance(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
@@ -66,42 +63,19 @@ class Glance(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
     hud: _Hud = msgspec.field(default_factory=_Hud)
 
 
-class Updater(msgspec.Struct, frozen=True):
-    """The collector's table: where it writes the counts, relative to the config file."""
-
-    output_path: str = "data/status.local.json"
-
-
-class ConfigFile(msgspec.Struct, frozen=True):
-    glance: Glance = msgspec.field(default_factory=Glance)
-    updater: Updater = msgspec.field(default_factory=Updater)
-
-
 @dataclass(frozen=True)
 class Settings:
     data_folder: Path
     words: CommandWords
     hud: HudSettings
-    counts_file: Path
 
 
-def parse(text: str) -> ConfigFile:
-    """The config file's text, checked.
-
-    Raises:
-        tomllib.TOMLDecodeError: the text isn't TOML.
-        msgspec.ValidationError: a value under `[glance]` or `[updater]` is wrong, named.
-    """
-    return msgspec.convert(tomllib.loads(text), ConfigFile)
-
-
-def settings(file: ConfigFile, config_folder: Path, data_folder: Path) -> Settings:
+def settings(glance: Glance, data_folder: Path) -> Settings:
     """`data_folder` is where the data goes, already resolved (`data_folder()`)."""
     return Settings(
         data_folder=data_folder,
-        words=CommandWords(**file.glance.commands.groups()),
-        hud=HudSettings(**msgspec.structs.asdict(file.glance.hud)),
-        counts_file=config_folder / file.updater.output_path,
+        words=CommandWords(**glance.commands.groups()),
+        hud=HudSettings(**msgspec.structs.asdict(glance.hud)),
     )
 
 

@@ -1,4 +1,4 @@
-"""What the collector's providers ask for and how they count the answers. Each provider
+"""What the providers ask for and how they count the answers. Each provider
 (`app.providers`) checks its own table, makes the calls and passes the answers here."""
 
 from __future__ import annotations
@@ -12,9 +12,8 @@ import msgspec
 JIRA_PAGE_SIZE = 100
 TODOIST_FILTER_URL = "https://api.todoist.com/api/v1/tasks/filter"
 TODOIST_PAGE_SIZE = 200
-TODOIST_RETRIES = 5
-TODOIST_BUSY = (502, 503)  # worth trying again
-TODOIST_LONGEST_WAIT = 8  # seconds between tries
+HTTP_TIMEOUT = 30  # seconds, for each socket connect and read
+PROCESS_TIMEOUT = 60  # seconds
 
 
 class JiraIssue(msgspec.Struct):
@@ -50,13 +49,6 @@ def todoist_url(query: str, lang: str, cursor: str) -> str:
     if cursor:
         params["cursor"] = cursor
     return f"{TODOIST_FILTER_URL}?{urlencode(params)}"
-
-
-def todoist_wait(status: int, attempt: int) -> int | None:
-    """Seconds to wait before trying a failed request again, or None to give up."""
-    if status in TODOIST_BUSY and attempt < TODOIST_RETRIES:
-        return min(2**attempt, TODOIST_LONGEST_WAIT)
-    return None
 
 
 def outlook_numbers(folders: Iterable[str]) -> dict[str, str]:
