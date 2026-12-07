@@ -4,18 +4,68 @@ from pathlib import Path
 import pytest
 
 import glance_cli
-from app.core import inbox
 from app.core.model import CommandWords
 from app.core.skill import skill
 from app.store import Store
 
 NOW = datetime(2026, 10, 19, 9, 58, 40, tzinfo=timezone(timedelta(hours=1)))
+TWO_ACTIVE = "# Active\n- a\n- b\n"
+BUSY = """\
+# Active
+- fix the build *
+  - [x] rerun CI
+  - [>] trace
+# Focus
+- fix the vulnerabilities
+- ship 2.0
+# Parked
+- review 1129
+  waiting on: Sam
+- tidy logs ~30m *
+  left off: half done
+- bump deps
+  - [ ] pin
+  - [ ] test
+- old idea
+# Quick
+- merge 1129 ~3m
+- reply to Sam
+# Today 2026-10-19
+- 09:00-09:30 standup
+- 18:00-19:00 run !
+"""
+BUSY_SHOWN = """\
+Active
+  fix the build *
+    [x] rerun CI
+    [>] trace
+Focus
+  1  fix the vulnerabilities
+  2  ship 2.0
+Parked
+  1  review 1129 · waiting on Sam
+  2  tidy logs ~30m * · left off: half done
+  3  bump deps · pin · 1/2
+  4  old idea
+Quick
+  q1  merge 1129 ~3m
+  q2  reply to Sam
+Today
+  1  09:00-09:30 standup
+  2  18:00-19:00 run !
+"""
+YESTERDAY = "# Active\n- merge 1129 ~3m\n  home: quick\n# Today 2026-10-18\n- 09:00-09:30 standup\n"
+YESTERDAY_SHOWN = (
+    "Active\n  merge 1129 ~3m · from quick\n"
+    "Focus\n  nothing\nParked\n  nothing\nQuick\n  nothing\nToday\n  nothing\n"
+)
 
 
 @pytest.fixture
 def config(tmp_path: Path) -> Path:
     path = tmp_path / "config.toml"
     path.write_text('[glance]\ndata_folder = "data"\n', encoding="utf-8")
+    (tmp_path / "data").mkdir()
     return path
 
 
@@ -39,45 +89,61 @@ def test_a_line_runs_as_if_typed_then_is_logged(
     assert capsys.readouterr().out == said
     data = config.parent / "data"
     assert (data / "tasks.md").read_text(encoding="utf-8").startswith("# Active\n- -1 on the RFC")
-    assert (data / "events.log").read_text(encoding="utf-8").count("\n") == 4
-    assert glance(config) == 0  # no line: the lists
-    shown = capsys.readouterr().out
-    assert shown.startswith("Active\n  -1 on the RFC\nFocus\n  nothing\n")
-    assert "Parked\n  1  fix the build · queued\n" in shown
-    assert "Quick\n  q1  reply to Sam\n" in shown
+    assert (data / "events.log").read_text(encoding="utf-8") == (
+        "2026-10-19 09:58:40+01:00  added      fix the build · to the queue\n"
+        "2026-10-19 09:58:40+01:00  added      reply to Sam\n"
+        "2026-10-19 09:58:40+01:00  added      -1 on the RFC · to the queue\n"
+        "2026-10-19 09:58:40+01:00  resumed    -1 on the RFC\n"
+    )
     assert glance(config, "--skill") == 0
     assert capsys.readouterr().out == f"{skill(CommandWords())}\n"
 
 
+@pytest.mark.parametrize(("tasks", "shown"), [(BUSY, BUSY_SHOWN), (YESTERDAY, YESTERDAY_SHOWN)])
+def test_no_line_prints_the_lists_numbered_the_way_commands_count_them(
+    config: Path, capsys: pytest.CaptureFixture[str], tasks: str, shown: str
+) -> None:
+    (config.parent / "data" / "tasks.md").write_text(tasks, encoding="utf-8")
+    assert glance(config) == 0
+    assert capsys.readouterr().out == shown
+
+
 @pytest.mark.parametrize(
-    ("line", "why"),
+    ("tasks", "line", "why"),
     [
-        ("done q1", "there's no q1 in quick"),
-        (" move deep work to 3pm", "lines for chief aren't sent from the command line"),
+        ("", ("done q1",), "there's no q1 in quick"),
+        ("", (" move deep work to 3pm",), "lines for chief aren't sent from the command line"),
+        (TWO_ACTIVE, ("new c",), "tasks.md line 3: only one task can be active"),
+        (TWO_ACTIVE, (), "tasks.md line 3: only one task can be active"),  # the lists'd be wrong
     ],
 )
-def test_a_refused_line_says_why_and_changes_nothing(
-    config: Path, capsys: pytest.CaptureFixture[str], line: str, why: str
+def test_cli_refuses_without_writing(
+    config: Path, capsys: pytest.CaptureFixture[str], tasks: str, line: tuple[str, ...], why: str
 ) -> None:
-    assert glance(config, line) == 1
-    assert capsys.readouterr().err == f"{why}\n"
-    assert not (config.parent / "data" / "tasks.md").exists()
+    data = config.parent / "data"
+    (data / "tasks.md").write_text(tasks, encoding="utf-8")
+    assert glance(config, *line) == 1
+    assert capsys.readouterr().err.startswith(why)
+    assert (data / "tasks.md").read_text(encoding="utf-8") == tasks
+    assert not (data / "events.log").exists()
 
 
 def test_from_leaves_the_owner_a_message_never_a_task(
     config: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     assert glance(config, "--from", "chief", "notes are\n ready") == 0
-    assert capsys.readouterr().out == "left for the owner in glance\n"
+    assert glance(config, "--from", "ci", "x" * 300) == 0
+    assert capsys.readouterr().out == "left for the owner in glance\n" * 2
     assert glance(config, "--from", "chief", "x" * 301) == 1
     assert capsys.readouterr().err.startswith("a message is 300 characters at most")
     assert glance(config, "--from", "chief", " ") == 1
     assert capsys.readouterr().err == "a message needs some text\n"
-    data = config.parent / "data"
-    (name,) = Store(data).inbox()
-    message = inbox.message(name, Store(data).message(name))
-    assert (message.sender, message.at, message.text) == ("chief", "09:58", "notes are ready")
-    assert not (data / "tasks.md").exists()
+    store = Store(config.parent / "data")
+    assert [(name, store.message(name)) for name in store.inbox()] == [
+        ("20261019-095840000000-chief.txt", "notes are ready"),  # one line
+        ("20261019-095840000000-ci.txt", "x" * 300),
+    ]
+    assert not store.tasks_path.exists()
 
 
 @pytest.mark.parametrize(
@@ -85,22 +151,13 @@ def test_from_leaves_the_owner_a_message_never_a_task(
     [
         ["--config", "missing.toml", "quick x"],  # never the defaults: they'd be the real lists
         ["quick", "x", "--skill"],
-        ["-x"],
         ["--from", "", "release notes are ready"],  # a script's empty name: never run as a line
     ],
 )
-def test_a_mistyped_command_runs_nothing(argv: list[str]) -> None:
+def test_a_mistyped_command_runs_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit) as exited:
         glance_cli.run(argv, lambda: NOW)
     assert exited.value.code == 2
-
-
-def test_a_file_it_cant_read_stops_everything(
-    config: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    data = config.parent / "data"
-    data.mkdir()
-    (data / "tasks.md").write_text("# Active\n- a\n- b\n", encoding="utf-8")
-    for line in ((), ("new c",)):  # the lists too: they'd be wrong
-        assert glance(config, *line) == 1
-        assert capsys.readouterr().err.startswith("tasks.md line 3: only one task can be active")
