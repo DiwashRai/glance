@@ -1,4 +1,4 @@
-"""Starts glance: settings, the single-instance lock, the error hook, the store, then the shell
+"""Starts glance: the error hook, settings, the single-instance lock, the store, then the shell
 (the window, the tray icon and Ctrl+Space)."""
 
 from __future__ import annotations
@@ -16,6 +16,7 @@ from app import counts, registry
 from app.config import default_config, load_settings
 from app.controller import Controller, HudController, Runner
 from app.core.herdr import Reach
+from app.core.settings import default_data_folder
 from app.store import Store
 from app.ui.errors import ErrorHook
 from app.ui.shell import Shell
@@ -34,7 +35,7 @@ def run(app: QApplication, home: Path, argv: list[str], reach: Reach, herdr: Run
     and the error hook still needs a live QApplication to show its message box.
     """
     hook = ErrorHook()
-    hook.install(Path(os.environ["LOCALAPPDATA"]) / "glance" / "glance.log")
+    hook.install(default_data_folder(Path(os.environ["LOCALAPPDATA"])) / "glance.log")
 
     settings = load_settings(config_path(home, argv))
     settings.data_folder.mkdir(parents=True, exist_ok=True)

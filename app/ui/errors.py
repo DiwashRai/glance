@@ -14,6 +14,8 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QMessageBox
 
+from app.core.errors import error_text
+
 
 class ErrorHook:
     """Shows every error, then logs it to glance.log.
@@ -39,7 +41,7 @@ class ErrorHook:
 
     def __call__(self, _kind: type[BaseException], error: BaseException, _trace: object) -> None:
         """Matches `sys.excepthook`. The error carries its own traceback, so the rest is unused."""
-        self.show(str(error) or type(error).__name__)
+        self.show(error_text(error))
         self.logger.error("unhandled error", exc_info=error)
 
 
