@@ -1,10 +1,9 @@
-"""The prompt's note and tones as I type, and the key hints."""
+"""The prompt's note and tones as I type."""
 
 import pytest
 
 from app.core.commands import Preview
-from app.core.model import CommandWords
-from app.core.prompt import PromptView, key_hints, show_prompt
+from app.core.prompt import PromptView, show_prompt
 
 
 @pytest.mark.parametrize(
@@ -20,10 +19,3 @@ from app.core.prompt import PromptView, key_hints, show_prompt
 )
 def test_the_mark_and_note_take_the_lines_tone(preview: Preview, shown: PromptView) -> None:
     assert show_prompt(preview) == shown
-
-
-def test_the_hints_are_the_first_word_of_each_command() -> None:
-    assert key_hints(CommandWords()) == "park · switch · done · wait · focus · quick"
-    assert (
-        key_hints(CommandWords(park=("later",))) == "later · switch · done · wait · focus · quick"
-    )

@@ -1,36 +1,75 @@
-"""The edge to herdr, with a fake herdr: a Python script that answers the way herdr would."""
+"""herdr: the process, with a Python script standing in for it, and what its answers mean."""
 
+import json
 import sys
 from pathlib import Path
 
-from app.core.herdr import Answer, Gone, marked
+import pytest
+
+from app.core.herdr import Answer, Gone, NoAnswer, Reply, checked, marked, sent
 from app.herdr import Herdr
 
+SCRIPT = """\
+import json, sys
+open({asked!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")
+sys.stdout.write("out")
+sys.stderr.write("err")
+sys.exit(3)
+"""
 
-def test_herdrs_answer_comes_back_as_it_was(tmp_path: Path) -> None:
+
+def test_herdr_process(tmp_path: Path) -> None:
     """A herdr that doesn't answer in time isn't tested here: that needs the real clock."""
     script = tmp_path / "herdr.py"
-    script.write_text("import sys\nsys.stdout.write('out')\nsys.stderr.write('err')\nsys.exit(3)")
+    asked = tmp_path / "asked.txt"
+    script.write_text(SCRIPT.format(asked=str(asked)))
     herdr = Herdr((sys.executable, str(script)), check_s=10, send_s=10)
     assert herdr.check("chief") == Answer(3, "out", "err")
-
-
-def test_a_line_goes_to_the_agent_as_given(tmp_path: Path) -> None:
-    script = tmp_path / "herdr.py"
-    typed = tmp_path / "typed.txt"
-    script.write_text(
-        f"import sys\nopen({str(typed)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')"
-    )
-    herdr = Herdr((sys.executable, str(script)), check_s=10, send_s=10)
-    assert herdr.send("chief", marked("move deep work")) == Answer(0, "", "")
-    assert herdr.check("chief") == Answer(0, "", "")
-    said = ["agent prompt chief [via glance] move deep work", "agent get chief"]
-    assert typed.read_text().splitlines() == said
-
-
-def test_a_herdr_that_cant_be_run_is_gone(tmp_path: Path) -> None:
-    """Gone since start-up, or half-way through an update."""
+    assert herdr.send("chief", marked('say "hi" & wait')) == Answer(3, "out", "err")
+    assert [json.loads(line) for line in asked.read_text().splitlines()] == [
+        ["agent", "get", "chief"],
+        ["agent", "prompt", "chief", '[via glance] say "hi" & wait'],  # one argument, as typed
+    ]
+    # Gone since start-up, or half-way through an update
     broken = tmp_path / "broken.exe"
     broken.write_bytes(b"")
     for program in (tmp_path / "gone.exe", broken):
         assert Herdr((str(program),)).send("chief", "hi") == Gone()
+
+
+def failed(code: str, message: str) -> Answer:
+    """herdr's failure: its JSON on stderr, with exit code 1."""
+    return Answer(1, "", json.dumps({"error": {"code": code, "message": message}}))
+
+
+def status(state: str) -> Answer:
+    return Answer(0, json.dumps({"result": {"agent": {"agent_status": state}}}), "")
+
+
+@pytest.mark.parametrize(
+    ("reply", "to_a_check", "to_a_line"),
+    [
+        (status("idle"), "", ""),
+        # a line is typed in all the same
+        (status("blocked"), "chief is waiting on a question in its pane", ""),
+        (failed("agent_not_found", "x"), "chief isn't running", "chief isn't running"),
+        (failed("server_not_running", "x"), "herdr isn't running", "herdr isn't running"),
+        # an unknown code: herdr's message, as one line, with JSON's escapes undone
+        (
+            failed("new_code", 'no {socket} at "C:\\h"\nrun herdr'),
+            'chief: no {socket} at "C:\\h" run herdr',
+            'chief: no {socket} at "C:\\h" run herdr',
+        ),
+        # not herdr's JSON: as it is
+        (Answer(3, "", "it crashed\n"), "chief: it crashed", "chief: it crashed"),
+        (Answer(3, "", ""), "chief: herdr exited with 3", "chief: herdr exited with 3"),
+        (
+            NoAnswer(),
+            "herdr didn't answer",
+            "herdr didn't answer: check chief's pane before sending it again",
+        ),
+        (Gone(), "restart glance: herdr can't be run", "restart glance: herdr can't be run"),
+    ],
+)
+def test_herdr_reply(reply: Reply, to_a_check: str, to_a_line: str) -> None:
+    assert (checked("chief", reply), sent("chief", reply)) == (to_a_check, to_a_line)

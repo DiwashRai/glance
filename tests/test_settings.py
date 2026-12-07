@@ -1,25 +1,17 @@
+"""The settings, read from the config file and the environment."""
+
 from pathlib import Path
 
 import msgspec
 import pytest
 
-from app.core.model import CommandWords, HudSettings
-from app.core.settings import data_folder, default_data_folder, parse, settings
+from app.config import load_settings
+from app.core.commands import Park, Typed, parse_command
+from app.core.model import CommandWords, HudSettings, LeftOff
+from app.core.prompt import key_hints
+from app.core.settings import Settings, parse
 
-CONFIG = Path("C:/glance")
-DATA = Path("D:/data")
-
-
-def test_empty_text_is_all_defaults() -> None:
-    file = parse("")
-    assert file.glance.data_folder == ""
-    read = settings(file, CONFIG, DATA)
-    assert (read.data_folder, read.words, read.hud) == (DATA, CommandWords(), HudSettings())
-    assert read.counts_file == CONFIG / "data" / "status.local.json"
-
-
-def test_reads_glance_and_leaves_the_collectors_tables_alone() -> None:
-    text = """\
+CONFIG = """\
 [updater]
 output_path = "data/status.json"
 
@@ -30,21 +22,37 @@ provider = "x"
 data_folder = "data"
 
 [glance.commands]
-park = ["Park", "Later"]
+park = ["Later"]
 star = ["Highlight"]
 
 [glance.hud]
 labels = "text"
 """
-    file = parse(text)
-    assert file.glance.data_folder == "data"
-    read = settings(file, CONFIG, DATA)
-    assert read.counts_file == CONFIG / "data" / "status.json"
-    assert read.hud == HudSettings(labels="text")
-    assert read.words.park == ("park", "later")
-    assert read.words.new == CommandWords().new
-    assert read.words.star == ("highlight",)
-    assert read.words.unstar == CommandWords().unstar
+
+
+def test_load_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    assert load_settings(tmp_path / "missing.toml") == Settings(
+        tmp_path / "local" / "glance",
+        CommandWords(),
+        HudSettings(),
+        tmp_path / "data" / "status.local.json",
+    )
+
+    monkeypatch.delenv("LOCALAPPDATA")  # a data folder that's given needs none
+    path = tmp_path / "config.toml"
+    path.write_text(f"﻿{CONFIG}", encoding="utf-8")  # as Notepad saves it
+    words = CommandWords(park=("later",), star=("highlight",))
+    assert load_settings(path) == Settings(
+        tmp_path / "data", words, HudSettings(labels="text"), tmp_path / "data" / "status.json"
+    )
+    assert parse_command("later notes", words) == Park(LeftOff("notes"))
+    assert parse_command("park notes", words) == Typed("park notes")  # no longer a command word
+    assert key_hints(words) == "later · switch · done · wait · focus · quick"
+
+    elsewhere = tmp_path / "elsewhere"
+    path.write_text(f"[glance]\ndata_folder = '{elsewhere}'\n", encoding="utf-8")
+    assert load_settings(path).data_folder == elsewhere
 
 
 @pytest.mark.parametrize(
@@ -62,10 +70,3 @@ def test_bad_values_name_the_problem(text: str, error: str) -> None:
     with pytest.raises(msgspec.ValidationError) as raised:
         parse(text)
     assert error in str(raised.value)
-
-
-def test_a_data_folder_is_relative_to_the_config_file_unless_absolute() -> None:
-    assert data_folder(Path("data"), CONFIG) == CONFIG / "data"
-    assert data_folder(DATA, CONFIG) == DATA
-    local = Path("C:/Users/me/AppData/Local")
-    assert default_data_folder(local) == local / "glance"

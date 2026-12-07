@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, time, timedelta, timezone
 
 import pytest
@@ -60,7 +61,8 @@ def test_every_example_in_the_skill_does_what_it_says(line: str, does: str) -> N
     assert isinstance(result, Applied), does
     assert SAID[line] in result.message
     quoted = line.replace("'", "''")  # as PowerShell takes it
-    assert f"glance '{quoted}'" in skill(CommandWords())
+    shown = rf"^  glance '{re.escape(quoted)}' +{re.escape(does)}$"
+    assert re.search(shown, skill(CommandWords()), re.MULTILINE)
 
 
 def test_the_skill_is_in_the_owners_command_words() -> None:
