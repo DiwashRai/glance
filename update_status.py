@@ -15,7 +15,8 @@ from pathlib import Path
 
 import msgspec
 
-from app.config import CountsRow, NonEmpty, Table, Updater, default_config
+from app.config import CountsRow, NonEmpty, Table, default_config
+from app.core.settings import Updater
 from app.providers import COUNTS
 
 LOG_DIR = Path("logs")
