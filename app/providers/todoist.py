@@ -4,7 +4,6 @@ counts once."""
 import logging
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 from collections.abc import Sequence
 
@@ -12,11 +11,9 @@ import msgspec
 
 from app.config import Table
 from app.core.collector import NonEmpty
+from app.core.providers import TODOIST_RETRIES, todoist_url, todoist_wait
 
-TODOIST_FILTER_URL = "https://api.todoist.com/api/v1/tasks/filter"
-DEFAULT_PAGE_SIZE = 200
 MAX_PAGES = 10
-MAX_RETRIES = 5
 logger = logging.getLogger(__name__)
 
 
@@ -64,29 +61,19 @@ def _task_ids(token: str, request: _Request) -> set[str]:
 def _page_request(
     api_token: str, filter_value: str, lang: str, cursor: str
 ) -> urllib.request.Request:
-    params: dict[str, str | int] = {
-        "query": filter_value,
-        "limit": DEFAULT_PAGE_SIZE,
-    }
-    if lang:
-        params["lang"] = lang
-    if cursor:
-        params["cursor"] = cursor
-
-    url = f"{TODOIST_FILTER_URL}?{urllib.parse.urlencode(params)}"
     return urllib.request.Request(
-        url,
+        todoist_url(filter_value, lang, cursor),
         headers={"Authorization": f"Bearer {api_token}"},
         method="GET",
     )
 
 
 def _retry_or_raise(exc: urllib.error.HTTPError, attempt: int) -> None:
-    if exc.code in (502, 503) and attempt < MAX_RETRIES:
-        delay = min(2**attempt, 8)
+    delay = todoist_wait(exc.code, attempt)
+    if delay is not None:
         logger.warning(
             f"Todoist request failed with HTTP {exc.code}: {exc.reason}. "
-            f"Retrying in {delay}s (attempt {attempt + 2}/{MAX_RETRIES + 1})"
+            f"Retrying in {delay}s (attempt {attempt + 2}/{TODOIST_RETRIES + 1})"
         )
         time.sleep(delay)
         return
@@ -97,7 +84,7 @@ def _retry_or_raise(exc: urllib.error.HTTPError, attempt: int) -> None:
 
 
 def _load_page(request: urllib.request.Request) -> bytes:
-    for attempt in range(MAX_RETRIES + 1):
+    for attempt in range(TODOIST_RETRIES + 1):
         try:
             with urllib.request.urlopen(request) as response:
                 return response.read()
