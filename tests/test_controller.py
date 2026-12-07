@@ -1,13 +1,16 @@
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import msgspec
 import pytest
 
-from app.controller import Controller
+from app.controller import Controller, HudController
 from app.core.herdr import Answer, Reply, ViaHerdr
+from app.core.hud import NoCounts
 from app.core.inbox import file_name
 from app.core.model import CommandWords, Idle, Lists, ParkedTask, Queued, Task
 from app.core.session import Outcome
+from app.core.taskbar import Found, Rect
 from app.core.tasks_md import render
 from app.core.timeline import Bar
 from app.store import Store
@@ -87,13 +90,14 @@ def test_enter_on_an_empty_line_clears_the_top_message_and_so_does_answering_it(
     glance = controller(tmp_path, agents)
     glance.open()
     glance.run(" hi")  # the script's is on top: a line to the agent doesn't answer it
-    assert [message.text for message in glance.inbox()] == ["message 0", "message 1", "message 2"]
+    texts = [message.text for message in glance.session.inbox]
+    assert texts == ["message 0", "message 1", "message 2"]
     glance.run("")
     glance.run(" yes, post them")
     assert [store.message(name) for name in store.inbox()] == ["message 2"]  # gone from disk too
     agents.up.discard("chief")
     glance.run(" not sent")  # so not answered
-    assert len(glance.inbox()) == 1
+    assert len(glance.session.inbox) == 1
 
 
 def test_the_inbox_shows_message_files_oldest_first_and_opens_nothing_else(
@@ -106,7 +110,7 @@ def test_the_inbox_shows_message_files_oldest_first_and_opens_nothing_else(
     (store.inbox_path / f"{file_name('chief', NOW)}.tmp").mkdir()
     glance = controller(tmp_path)
     glance.open()
-    shown = [(message.sender, message.at, message.text) for message in glance.inbox()]
+    shown = [(message.sender, message.at, message.text) for message in glance.session.inbox]
     assert shown == [("backup-script", "09:58", "first"), ("chief", "10:01", "second")]
 
 
@@ -219,3 +223,42 @@ def test_a_redraw_reads_no_file(tmp_path: Path) -> None:
         "kept",
         "added kept to the queue as 1 · s 1 to start it",
     )
+
+
+class Windows:
+    """The taskbars and kept choices, as the HUD's controller sees them."""
+
+    def __init__(self) -> None:
+        self.choices = {"theme": "light"}
+
+    def find_taskbars(self) -> tuple[Found, ...]:
+        screen = Rect(0, 0, 1920, 1080)
+        return (Found(Rect(0, 1032, 1920, 1080), screen, topmost=True, tray_left=1700),)
+
+    def light_taskbar(self) -> bool:
+        return False
+
+    def kept(self, key: str) -> str:
+        return self.choices.get(key, "")
+
+    def keep(self, key: str, value: str) -> None:
+        self.choices[key] = value
+
+
+def test_the_hud_reports_a_bad_counts_file_once(tmp_path: Path) -> None:
+    windows = Windows()
+    data = [b'{"f": [["mail", "M", 1, 0]]}', b"not json", b"not json"]
+    hud = HudController(controller(tmp_path), windows, lambda: data.pop(0), windows, "icons")
+    hud.tick()
+    with pytest.raises(msgspec.DecodeError):
+        hud.tick()
+    row = hud.tick().row
+    assert row and row.items == (NoCounts("no counts yet"),)
+
+
+def test_a_pick_is_kept_then_drawn(tmp_path: Path) -> None:
+    windows = Windows()
+    hud = HudController(controller(tmp_path), windows, lambda: b"", windows, "icons")
+    hud.load()
+    row = hud.picked("theme", "dark").row
+    assert windows.choices["theme"] == "dark" and row and not row.light

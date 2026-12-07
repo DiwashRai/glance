@@ -17,18 +17,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRect, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QFont, QGuiApplication, QMouseEvent, QPainter, QScreen
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QMenu, QWidget
 
-from app.core.model import HudSettings, Message
-from app.core.taskbar import Taskbar as Tray
-from app.core.taskbar import taskbars
-from app.counts import Count, CountsFile
+from app.controller import HudController
+from app.core.hud import Dot, HudView, Icon, Item, Key, Label, Level, NoCounts, Row, Shown, Symbol
+from app.core.taskbar import Taskbar
 from app.ui import icons, theme
-from app.win32.taskbar import find_taskbars, lift, light_taskbar
+from app.win32.taskbar import lift
 
 TICK_MS = 2000
 GAP = 8  # between the HUD and the tray, in Qt pixels
@@ -37,35 +35,14 @@ SIZE = 17  # the numbers' text, in Qt pixels; the icons are a little bigger
 BADGE = 12  # a tray-native badge's text
 
 
-@dataclass(frozen=True)
-class Shown:
-    """What the HUD is showing, so it only redraws when this changes."""
-
-    counts: tuple[Count, ...]
-    light: bool
-    inbox: tuple[Message, ...] = ()
-    native: bool = False  # the tray-native look, not the box
-
-
 class Hud:
     """A bar on each taskbar, all showing the same. A bar is made when a taskbar first appears,
     and hides with it."""
 
-    def __init__(
-        self,
-        settings: HudSettings,
-        inbox: Callable[[], tuple[Message, ...]],
-        counts_file: Path,
-        clicked: Callable[[], None],
-        menu: QMenu,
-    ) -> None:
-        self.settings = settings
-        self.inbox = inbox
-        self.counts = CountsFile(counts_file)
+    def __init__(self, controller: HudController, clicked: Callable[[], None], menu: QMenu) -> None:
+        self.controller = controller
         self.clicked = clicked
         self.menu = menu
-        # Picked from the menu: theme "system", "light" or "dark"; look "box" or "native"
-        self.picked = {"theme": "system", "look": "box"}
         self.bars: list[_Bar] = []
         self.timer = QTimer()
         self.timer.timeout.connect(self.tick)
@@ -77,32 +54,34 @@ class Hud:
         self.timer.start(TICK_MS)
 
     def tick(self) -> None:
-        trays = taskbars(find_taskbars())
-        while len(self.bars) < len(trays):
-            self.bars.append(_Bar(self.settings, self.clicked, self.menu))
-        showing = [(bar, tray) for bar, tray in zip(self.bars, trays, strict=False) if tray.showing]
+        self._draw(self.controller.tick())
+
+    def picked(self, key: Key, value: str) -> None:
+        self._draw(self.controller.picked(key, value))
+
+    def _draw(self, view: HudView) -> None:
+        while len(self.bars) < len(view.taskbars):
+            self.bars.append(_Bar(self.clicked, self.menu))
+        showing = [
+            (bar, taskbar)
+            for bar, taskbar in zip(self.bars, view.taskbars, strict=False)
+            if taskbar.showing
+        ]
         for bar in set(self.bars) - {bar for bar, _ in showing}:
             bar.hide()
-        if showing:
-            # Drawn straight onto the taskbar, the native look always matches it: the theme picked
-            # is the box's
-            chosen = self.picked["theme"]
-            native = self.picked["look"] == "native"
-            light = light_taskbar() if native or chosen == "system" else chosen == "light"
-            shown = Shown(self.counts.read(), light, self.inbox(), native)
-            for bar, tray in showing:
-                bar.show_on(tray, shown)
+        if view.row:
+            for bar, taskbar in showing:
+                bar.show_on(taskbar, view.row)
 
 
 class _Bar(QWidget):
     """The HUD on one taskbar."""
 
-    def __init__(self, settings: HudSettings, clicked: Callable[[], None], menu: QMenu) -> None:
+    def __init__(self, clicked: Callable[[], None], menu: QMenu) -> None:
         super().__init__()
-        self.settings = settings
         self.clicked = clicked
         self.menu = menu
-        self.shown = Shown((), light=False)
+        self.shown: Row | None = None
         self.setWindowTitle("glance HUD")
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -123,8 +102,8 @@ class _Bar(QWidget):
         outer.addWidget(self.frame)
         self.items: list[QWidget] = []
 
-    def show_on(self, tray: Tray, shown: Shown) -> None:
-        if not self.items or shown != self.shown:  # drawn at least once, even if it's as it began
+    def show_on(self, tray: Taskbar, shown: Row) -> None:
+        if shown != self.shown:  # drawn at least once
             self.shown = shown
             self._draw(shown)
         self._place(tray, _screen(tray))
@@ -138,7 +117,7 @@ class _Bar(QWidget):
         elif event.button() == Qt.MouseButton.RightButton:
             self.menu.popup(event.globalPosition().toPoint())
 
-    def _draw(self, shown: Shown) -> None:
+    def _draw(self, shown: Row) -> None:
         for item in self.items:
             self.row.removeWidget(item)
             item.hide()
@@ -147,12 +126,12 @@ class _Bar(QWidget):
         box = f"background: {style.box}; border: 1px solid {style.edge}; border-radius: 8px;"
         native = "background: transparent; border: none;"
         self.frame.setStyleSheet(f"QFrame#hud {{ {native if shown.native else box} }}")
-        self.items = _items(shown, self.settings, style)
+        self.items = [_item(item, shown.native, style) for item in shown.items]
         for item in self.items:
             self.row.addWidget(item, alignment=Qt.AlignmentFlag.AlignVCenter)  # its own height
             item.show()  # now, so its width counts when the HUD is measured and placed
 
-    def _place(self, tray: Tray, screen: QScreen) -> None:
+    def _place(self, tray: Taskbar, screen: QScreen) -> None:
         """Tray rectangles are in real pixels. Qt keeps each screen's top-left corner where it
         really is, and scales what's inside it by the screen's own factor."""
         origin, scale = screen.geometry().topLeft(), screen.devicePixelRatio()
@@ -164,7 +143,7 @@ class _Bar(QWidget):
         self.move(x, y)
 
 
-def _screen(tray: Tray) -> QScreen:
+def _screen(tray: Taskbar) -> QScreen:
     """The screen a taskbar is on, found by where it really is."""
     inside = QPoint(tray.left - 1, tray.top + tray.height // 2)
     for screen in QGuiApplication.screens():
@@ -217,18 +196,20 @@ LIGHT = _Style(
 )
 
 
-def _items(shown: Shown, settings: HudSettings, style: _Style) -> list[QWidget]:
-    """Never empty: with no messages and no counts (no collector yet), a tick says glance is
-    here."""
-    if not shown.inbox and not shown.counts:
-        return [_no_counts(style, shown.native)]
-    dot = [_dot(shown.inbox, style)] if shown.inbox else []
-    draw = _badged if shown.native else _boxed
-    return [*dot, *(draw(count, settings, style) for count in shown.counts)]
+def _item(item: Item, native: bool, style: _Style) -> QWidget:
+    match item:
+        case Dot(tip=tip):
+            return _dot(tip, style)
+        case NoCounts(tip=tip):
+            return _no_counts(tip, style, native)
+        case Shown() if native:
+            return _badged(item, style)
+        case Shown():
+            return _boxed(item, style)
 
 
-def _dot(inbox: tuple[Message, ...], style: _Style) -> QLabel:
-    """Messages for me are waiting: who from is in its tooltip."""
+def _dot(tip: str, style: _Style) -> QLabel:
+    """A yellow dot, ringed so it stands out on either theme."""
     drawn = icons.blank(12)
     painter = QPainter(drawn)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -241,54 +222,41 @@ def _dot(inbox: tuple[Message, ...], style: _Style) -> QLabel:
     dot.setPixmap(drawn)
     dot.setFixedSize(20, 20)  # room around it, so its tooltip is easy to hover
     dot.setAlignment(Qt.AlignmentFlag.AlignCenter)
-    sender, count = inbox[0].sender, len(inbox)
-    more = f", and {count - 1} more" if count > 1 else ""
-    dot.setToolTip(f"a message from {sender}{more} · open glance to read")
+    dot.setToolTip(tip)
     return dot
 
 
-def _no_counts(style: _Style, native: bool) -> QWidget:
-    """A grey tick: glance is here, with nothing to count yet."""
+def _no_counts(tip: str, style: _Style, native: bool) -> QWidget:
+    """A grey tick."""
     tick = _text("✓", style.tray if native else style.icon, SIZE + 5, QFont.Weight.Bold)
-    tick.setToolTip("no counts yet")
+    tick.setToolTip(tip)
     return tick
 
 
-def _number(count: Count) -> str:
-    """ "" for 0, so only the icon shows; "!" for a provider that failed (-1)."""
-    return {0: "", -1: "!"}.get(count.value, str(count.value))
-
-
-def _level(count: Count) -> int:
-    """0 calm, 1 high, 2 very high (or failed): the collector's top two levels get colour."""
-    return 2 if count.value < 0 else max(count.level - 1, 0)
-
-
-def _boxed(count: Count, settings: HudSettings, style: _Style) -> QWidget:
+def _boxed(count: Shown, style: _Style) -> QWidget:
     """Its icon or label, then its number: plain, orange when high, red when very high."""
-    colour = (style.text, style.high, style.alert)[_level(count)]
-    number = _text(_number(count), colour, SIZE, QFont.Weight.Bold)
-    cell = _beside(_symbol(count, settings, style.icon), number)
-    number.setVisible(count.value != 0)
-    cell.setToolTip(_tip(count))
+    colour = _by_level(count.level, (style.text, style.high, style.alert))
+    number = _text(count.number, colour, SIZE, QFont.Weight.Bold)
+    cell = _beside(_symbol(count.symbol, style.icon), number)
+    number.setVisible(count.numbered)
+    cell.setToolTip(count.tip)
     return cell
 
 
-def _badged(count: Count, settings: HudSettings, style: _Style) -> QWidget:
+def _badged(count: Shown, style: _Style) -> QWidget:
     """Its icon in the taskbar's colour, with its number in a badge on the bottom-right corner:
     grey, orange when high, red when very high."""
-    level = _level(count)
-    fill = (style.badge, theme.ORANGE, theme.BADGE_RED)[level]
-    ink = (style.badge_ink, "#1a1206", theme.BRIGHT)[level]
+    fill = _by_level(count.level, (style.badge, theme.ORANGE, theme.BADGE_RED))
+    ink = _by_level(count.level, (style.badge_ink, "#1a1206", theme.BRIGHT))
     cell = QWidget()
-    symbol = _symbol(count, settings, style.tray)
+    symbol = _symbol(count.symbol, style.tray)
     symbol.setParent(cell)
     symbol.adjustSize()
-    cell.setToolTip(_tip(count))
-    if count.value == 0:  # as tall as one with a badge, so the icons line up
+    cell.setToolTip(count.tip)
+    if not count.numbered:  # as tall as one with a badge, so the icons line up
         cell.setFixedSize(symbol.width(), symbol.height() + 8)
         return cell
-    badge = _text(_number(count), ink, BADGE, QFont.Weight.Bold)
+    badge = _text(count.number, ink, BADGE, QFont.Weight.Bold)
     badge.setParent(cell)
     badge.setStyleSheet(f"color: {ink}; background: {fill}; border-radius: 8px; padding: 0 4px;")
     badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -296,27 +264,29 @@ def _badged(count: Count, settings: HudSettings, style: _Style) -> QWidget:
     badge.setMinimumWidth(17)
     badge.adjustSize()
     # On an icon's corner; after a text label, so it doesn't cover the last letter
-    left = symbol.width() + (2 if settings.labels == "text" else -7)
+    left = symbol.width() + (2 if isinstance(count.symbol, Label) else -7)
     top = symbol.height() - 9
     badge.move(left, top)
     cell.setFixedSize(left + badge.width(), top + badge.height())
     return cell
 
 
-def _tip(count: Count) -> str:
-    said = {0: "none", -1: "failed"}.get(count.value, str(count.value))
-    return f"{count.label}: {said}"
+def _by_level(level: Level, colours: tuple[str, str, str]) -> str:
+    calm, high, very_high = colours
+    return {"calm": calm, "high": high, "very high": very_high}[level]
 
 
-def _symbol(count: Count, settings: HudSettings, colour: str) -> QLabel:
+def _symbol(symbol: Symbol, colour: str) -> QLabel:
     """Its label, or an outline icon if the entry names one in icons.HUD, else its icon text."""
-    if settings.labels == "text":
-        return _text(count.label, colour, SIZE, QFont.Weight.DemiBold)
-    if count.icon not in icons.HUD:
-        return _text(count.icon, colour, SIZE)  # the number's size, so every count is as tall
-    symbol = QLabel()
-    symbol.setPixmap(icons.pixmap(icons.HUD[count.icon], colour, SIZE + 2))
-    return symbol
+    match symbol:
+        case Label(text=text):
+            return _text(text, colour, SIZE, QFont.Weight.DemiBold)
+        case Icon(name=name) if name in icons.HUD:
+            drawn = QLabel()
+            drawn.setPixmap(icons.pixmap(icons.HUD[name], colour, SIZE + 2))
+            return drawn
+        case Icon(name=name):
+            return _text(name, colour, SIZE)  # the number's size, so every count is as tall
 
 
 def _text(text: str, colour: str, size: int, weight: QFont.Weight = QFont.Weight.Normal) -> QLabel:

@@ -3,34 +3,32 @@ from pathlib import Path
 import msgspec
 import pytest
 
-from app.counts import Count, CountsFile
+from app import counts
+from app.core.counts import Count, decode
 
 
-def test_reads_the_collectors_file_and_rereads_when_it_changes(tmp_path: Path) -> None:
+def test_reads_all_of_the_file_or_nothing_if_there_is_none(tmp_path: Path) -> None:
     path = tmp_path / "status.json"
-    counts = CountsFile(path)
-    assert counts.read() == ()  # no file yet
-    path.write_text('{"f": [["mail", "M", 18, 2], ["jira", "J", -1, 3]]}', encoding="utf-8")
-    assert counts.read() == (Count("mail", "M", 18, 2), Count("jira", "J", -1, 3))
-    path.write_text('{"f": [["mail", "M", 3, 0]]}', encoding="utf-8")
-    assert counts.read() == (Count("mail", "M", 3, 0),)
+    assert counts.read(path) == b""
+    path.write_bytes(b'{"f": []}')
+    assert counts.read(path) == b'{"f": []}'
+
+
+def test_decodes_the_collectors_rows() -> None:
+    data = b'{"f": [["mail", "M", 18, 2], ["jira", "J", -1, 3]]}'
+    assert decode(data) == (Count("mail", "M", 18, 2), Count("jira", "J", -1, 3))
+    assert decode(b"") == ()  # no file, or an empty one
 
 
 @pytest.mark.parametrize(
     "bad",
     [
-        '{"f": [["mail", "M", "lots", 2]]}',
-        '{"f": [["mail", "M", -2, 2]]}',
-        '{"f": [["mail", "M", 1, 4]]}',
-        "{}",
+        b'{"f": [["mail", "M", "lots", 2]]}',
+        b'{"f": [["mail", "M", -2, 2]]}',
+        b'{"f": [["mail", "M", 1, 4]]}',
+        b"{}",
     ],
 )
-def test_a_bad_file_is_refused_once_and_shows_no_stale_counts(tmp_path: Path, bad: str) -> None:
-    path = tmp_path / "status.json"
-    path.write_text('{"f": [["mail", "M", 18, 2]]}', encoding="utf-8")
-    counts = CountsFile(path)
-    assert counts.read() == (Count("mail", "M", 18, 2),)
-    path.write_text(bad, encoding="utf-8")
+def test_a_bad_file_is_refused(bad: bytes) -> None:
     with pytest.raises(msgspec.ValidationError):
-        counts.read()
-    assert counts.read() == ()  # unchanged since: not reported again, and no old counts
+        decode(bad)

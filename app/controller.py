@@ -4,18 +4,42 @@ Python, no Qt, so it's tested without a screen.
 Each input is one method: the window calls `open()` each time it's shown, `typed()` as I type,
 `run()` on Enter, `redraw()` for what to draw, and `write_history()` once it has drawn. `glance`
 on the command line does the same for one line. Every rule is in `step`: this only performs the
-commands it returns and feeds the answers back.
+commands it returns and feeds the answers back. The HUD on the taskbar has its own,
+`HudController`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import datetime
-from typing import Protocol
+from typing import Literal, Protocol
 
 from app.core.herdr import Reach, Reply
+from app.core.hud import (
+    Choice,
+    CountsRead,
+    Draw,
+    Fail,
+    FindTaskbars,
+    Hud,
+    HudView,
+    InboxRead,
+    Keep,
+    Key,
+    Loaded,
+    Picked,
+    ReadCounts,
+    ReadTheme,
+    TaskbarsFound,
+    ThemeRead,
+    Ticked,
+    show_menu,
+)
+from app.core.hud import Event as HudEvent
+from app.core.hud import ReadInbox as HudReadInbox
+from app.core.hud import step as hud_step
 from app.core.inbox import InboxCard
-from app.core.model import CommandWords, Message
+from app.core.model import CommandWords
 from app.core.prompt import PromptView, key_hints
 from app.core.session import (
     AppendLog,
@@ -56,6 +80,7 @@ from app.core.session import (
     step,
     wall_times,
 )
+from app.core.taskbar import Found
 from app.core.timeline import TodayCard, hour_marks
 from app.store import Store
 
@@ -100,10 +125,6 @@ class Controller:
     def inbox_changed(self) -> InboxCard | None:
         self.handle(InboxChanged())
         return show_inbox(self.session)
-
-    def inbox(self) -> tuple[Message, ...]:
-        """For the HUD."""
-        return self.session.inbox
 
     def redraw(self, typed: str) -> View:
         """All the window shows, with the line `typed` previewed. It reads no file, so the error
@@ -166,3 +187,89 @@ class Controller:
         if self.herdr is None:
             raise AssertionError("step asks herdr only when lines reach the agent through it")
         return self.herdr
+
+
+class Taskbars(Protocol):
+    """Windows' taskbars: `app.win32.taskbar`."""
+
+    def find_taskbars(self) -> tuple[Found, ...]: ...
+
+    def light_taskbar(self) -> bool: ...
+
+
+class Kept(Protocol):
+    """The HUD's choices kept for next time: `app.registry`."""
+
+    def kept(self, key: str) -> str: ...
+
+    def keep(self, key: str, value: str) -> None: ...
+
+
+class HudController:
+    """Joins the HUD's rules (`app.core.hud`) to the taskbars, the counts file, the kept choices
+    and the overlay's inbox. Each input is one method: `load()` once at start-up, for the menu,
+    `tick()` on the HUD's timer and whenever something it shows may have changed, and `picked()`
+    from the menu."""
+
+    def __init__(
+        self,
+        overlay: Controller,
+        taskbars: Taskbars,
+        counts: Callable[[], bytes],
+        kept: Kept,
+        labels: Literal["icons", "text"],
+    ) -> None:
+        self.overlay = overlay
+        self.taskbars = taskbars
+        self.counts = counts
+        self.kept = kept
+        self.hud = Hud(labels)
+
+    def load(self) -> tuple[Choice, ...]:
+        self.handle(Loaded(self.kept.kept("theme"), self.kept.kept("look")))
+        return show_menu(self.hud)
+
+    def picked(self, key: Key, value: str) -> HudView:
+        self.handle(Picked(key, value))  # kept even if the tick after it fails
+        return self.tick()
+
+    def tick(self) -> HudView:
+        view = self.handle(Ticked())
+        if view is None:
+            raise AssertionError("every tick ends in Draw")
+        return view
+
+    def handle(self, event: HudEvent) -> HudView | None:
+        """The view the commands drew, if any."""
+        hud, events, view = self.hud, [event], None
+        while events:
+            hud, commands = hud_step(hud, events.pop(0))
+            for command in commands:
+                match command:
+                    case Draw(view=drawn):
+                        view = drawn
+                    case Fail(error=error):
+                        # Kept although the tick fails: the bad file's bytes are recorded, so it's
+                        # reported once, not on every tick
+                        self.hud = hud
+                        raise error
+                    case _:
+                        events += self.perform(command)
+        self.hud = hud  # kept only after every command has succeeded
+        return view
+
+    def perform(
+        self, command: FindTaskbars | ReadTheme | ReadCounts | HudReadInbox | Keep
+    ) -> tuple[HudEvent, ...]:
+        match command:
+            case FindTaskbars():
+                return (TaskbarsFound(self.taskbars.find_taskbars()),)
+            case ReadTheme(tick=tick):
+                return (ThemeRead(tick, self.taskbars.light_taskbar()),)
+            case ReadCounts(tick=tick):
+                return (CountsRead(tick, self.counts()),)
+            case HudReadInbox(tick=tick):
+                return (InboxRead(tick, self.overlay.session.inbox),)
+            case Keep(key=key, value=value):
+                self.kept.keep(key, value)
+                return ()

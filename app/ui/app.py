@@ -12,12 +12,14 @@ from pathlib import Path
 from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtWidgets import QApplication
 
+from app import counts, registry
 from app.config import default_config, load_settings
-from app.controller import Controller, Runner
+from app.controller import Controller, HudController, Runner
 from app.core.herdr import Reach
 from app.store import Store
 from app.ui.errors import ErrorHook
 from app.ui.shell import Shell
+from app.win32 import taskbar
 
 
 class AlreadyRunning(RuntimeError):
@@ -45,7 +47,11 @@ def run(app: QApplication, home: Path, argv: list[str], reach: Reach, herdr: Run
     # Read now, so an error before the overlay first opens (a bad counts file, say) is shown
     # over the real lists and today's history, not empty ones
     controller.open()
-    shell = Shell(app, controller, settings.hud, settings.counts_file)
+    counts_file = settings.counts_file
+    hud = HudController(
+        controller, taskbar, lambda: counts.read(counts_file), registry, settings.hud.labels
+    )
+    shell = Shell(app, controller, hud)
     shell.start()
     # Only now do errors go to the window: one during start-up (Ctrl+Space taken, say) must
     # reach the message box, not a hidden window.

@@ -26,10 +26,11 @@ code goes. What is particular to glance:
   input does) and `show` (what the window draws) are in `app/core/session.py`; `show` builds each
   card's view from `cards.py`, `timeline.py` (Today), `inbox.py` and `prompt.py` (also the typing
   preview's own view). The HUD refreshes on its own, so it has its own view and function in
-  `app/core/hud.py`. `app/controller.py` only performs: it reads facts, calls `core`, carries out
-  the commands that come back and holds no rule. `app/ui` draws the views and reads nothing else
-  from the controller. `app/store.py`, `app/herdr.py`, `app/providers` and `app/win32` talk to the
-  outside and decide nothing.
+  `app/core/hud.py`, with its step. `app/controller.py` (`Controller` for the overlay,
+  `HudController` for the HUD) only performs: it reads facts, calls `core`, carries out the commands
+  that come back and holds no rule. `app/ui` draws the views and reads nothing else from the
+  controller. `app/store.py`, `app/herdr.py`, `app/providers` and `app/win32` talk to the outside
+  and decide nothing.
 - **Pure by default.** Every file under `app/` is checked as pure (no I/O, environment, clock,
   randomness, `Any` or untyped dicts) unless `[tool.layout]` in `pyproject.toml` lists it as impure.
   `app/core` is all pure; `app/ui`, `app/providers` and `app/win32` are impure, as are the top-level
