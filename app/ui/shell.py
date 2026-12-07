@@ -13,17 +13,25 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from app.controller import Controller, HudController
 from app.core.hud import Choice, Key
+from app.ui.fetcher import Fetcher
 from app.ui.hud import Hud
 from app.ui.window import Window
 from app.win32.hotkey import Hotkey
 
 
 class Shell:
-    def __init__(self, app: QApplication, controller: Controller, hud: HudController) -> None:
+    def __init__(
+        self,
+        app: QApplication,
+        controller: Controller,
+        hud: HudController,
+        fetcher: Fetcher,
+        fetch_minutes: int,
+    ) -> None:
         self.controller = controller
         self.window = Window(controller)
         menu = _menu(self.window, hud.load(), self._picked)
-        self.hud = Hud(hud, self.window.open, menu)
+        self.hud = Hud(hud, self.window.open, menu, fetcher, fetch_minutes)
         controller.inbox_changed()  # read again, which creates the folder, to watch
         self.watcher = QFileSystemWatcher([str(controller.store.inbox_path)])
         self.watcher.directoryChanged.connect(self._inbox_changed)
@@ -32,6 +40,12 @@ class Shell:
         self.tray.activated.connect(self._tray_clicked)
         app.installNativeEventFilter(self.hotkey)
         app.aboutToQuit.connect(self.hotkey.unregister)
+        # Python waits for the provider calls still running before the process ends: nothing of
+        # glance stays on screen meanwhile
+        app.aboutToQuit.connect(self.hud.hide)
+        app.aboutToQuit.connect(self.window.hide)
+        app.aboutToQuit.connect(self.tray.hide)
+        app.aboutToQuit.connect(fetcher.stop)
         app.screenAdded.connect(self.hud.tick)  # a monitor comes or goes: a bar for each taskbar
         app.screenRemoved.connect(self.hud.tick)
         app.setQuitOnLastWindowClosed(False)  # it lives in the tray; Ctrl+Space opens it

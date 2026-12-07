@@ -281,6 +281,7 @@ class HudSettings:
     """How the HUD on the taskbar looks. Its theme is picked from the tray menu."""
 
     labels: Literal["icons", "text"] = "icons"
+    fetch_minutes: int = 5  # between asking the providers for the counts
 
 
 @dataclass(frozen=True)

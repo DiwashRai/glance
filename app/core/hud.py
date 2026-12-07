@@ -1,10 +1,12 @@
 """The HUD on the taskbar: what it holds, what a tick reads, and what it shows.
 
 A tick finds the taskbars first. Only if one is showing does it read on: the taskbar's theme, if
-the look follows it, then the counts file, then the inbox. Each read is a command, answered by an
-event that carries what the tick has read so far, and the tick ends in `Draw`. The counts are
-decoded again only when the file's bytes change: the bytes, not the modified time, since two
-writes in quick succession can share a time, and the file is tiny.
+the look follows it, then the inbox. Each read is a command, answered by an event that carries
+what the tick has read so far, and the tick ends in `Draw`.
+
+The counts come from the entries' providers. `Started` asks every entry, and `Due` asks again
+every `fetch_minutes`, skipping an entry still being asked. Each answer comes back as `Fetched`
+and fills its entry's slot. An entry is drawn once it has answered.
 
 The theme and look are picked from the menu and kept for next time.
 """
@@ -14,9 +16,8 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Literal
 
-import msgspec
-
-from app.core.counts import Count, decode
+from app.core.collector import Counted, Entry, Failed, count_of
+from app.core.counts import Count
 from app.core.model import Message
 from app.core.taskbar import Found, Taskbar, taskbars
 
@@ -51,12 +52,18 @@ CHOICES = (
 
 
 @dataclass(frozen=True)
+class NotYet:
+    """An entry with no answer yet, so it isn't drawn."""
+
+
+@dataclass(frozen=True)
 class Hud:
     labels: Literal["icons", "text"] = "icons"
     theme: str = "system"  # an option of CHOICES' "theme"
     look: str = "box"  # one of "look"'s
-    seen: bytes = b""  # the counts file's bytes when last decoded
-    counts: tuple[Count, ...] = ()  # decoded from them
+    entries: tuple[Entry, ...] = ()  # in config order
+    counts: tuple[Count | NotYet, ...] = ()  # a slot for each entry
+    fetching: frozenset[int] = frozenset()  # the entries being asked now
 
 
 @dataclass(frozen=True)
@@ -89,6 +96,22 @@ class Ticked:
     pass
 
 
+@dataclass(frozen=True)
+class Started:
+    entries: tuple[Entry, ...]
+
+
+@dataclass(frozen=True)
+class Due:
+    """`fetch_minutes` have passed."""
+
+
+@dataclass(frozen=True)
+class Fetched:
+    index: int  # of the entry
+    result: Counted | Failed
+
+
 # Answers
 
 
@@ -104,18 +127,14 @@ class ThemeRead:
 
 
 @dataclass(frozen=True)
-class CountsRead:
-    tick: Tick
-    data: bytes  # all of the counts file
-
-
-@dataclass(frozen=True)
 class InboxRead:
     tick: Tick
     inbox: tuple[Message, ...]
 
 
-type Event = Loaded | Picked | Ticked | TaskbarsFound | ThemeRead | CountsRead | InboxRead
+type Event = (
+    Loaded | Picked | Ticked | Started | Due | Fetched | TaskbarsFound | ThemeRead | InboxRead
+)
 
 
 # Commands
@@ -132,8 +151,8 @@ class ReadTheme:
 
 
 @dataclass(frozen=True)
-class ReadCounts:
-    tick: Tick  # answered by CountsRead
+class Fetch:
+    index: int  # answered by Fetched, later
 
 
 @dataclass(frozen=True)
@@ -148,10 +167,9 @@ class Keep:
 
 
 @dataclass(frozen=True)
-class Fail:
-    """The counts file can't be decoded: raise this, once the HUD that recorded it is kept."""
-
-    error: msgspec.DecodeError
+class LogFailure:
+    label: str
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -159,7 +177,7 @@ class Draw:
     view: HudView
 
 
-type Command = FindTaskbars | ReadTheme | ReadCounts | ReadInbox | Keep | Fail | Draw
+type Command = FindTaskbars | ReadTheme | ReadInbox | Fetch | LogFailure | Keep | Draw
 type Stepped = tuple[Hud, tuple[Command, ...]]
 
 
@@ -171,12 +189,21 @@ def step(hud: Hud, event: Event) -> Stepped:
             return _pick(hud, key, _chosen(key, value)), (Keep(key, value),)
         case Ticked():
             return hud, (FindTaskbars(),)
+        case Started(entries=entries):
+            asked = range(len(entries))
+            started = replace(
+                hud, entries=entries, counts=(NotYet(),) * len(entries), fetching=frozenset(asked)
+            )
+            return started, tuple(Fetch(index) for index in asked)
+        case Due():
+            due = [index for index in range(len(hud.entries)) if index not in hud.fetching]
+            return replace(hud, fetching=hud.fetching | set(due)), tuple(map(Fetch, due))
+        case Fetched(index=index, result=result):
+            return _fetched(hud, index, result)
         case TaskbarsFound(found=found):
             return hud, (_found(hud, Tick(taskbars(found))),)
         case ThemeRead(tick=tick, light=light):
-            return hud, (ReadCounts(replace(tick, light=light)),)
-        case CountsRead(tick=tick, data=data):
-            return _counts(hud, tick, data)
+            return hud, (ReadInbox(replace(tick, light=light)),)
         case InboxRead(tick=tick, inbox=inbox):
             return hud, (Draw(HudView(tick.taskbars, show_row(hud, tick.light, inbox))),)
 
@@ -188,20 +215,19 @@ def _found(hud: Hud, tick: Tick) -> Command:
         return Draw(HudView(tick.taskbars, None))
     if hud.look == "native" or hud.theme == "system":
         return ReadTheme(tick)
-    return ReadCounts(replace(tick, light=hud.theme == "light"))
+    return ReadInbox(replace(tick, light=hud.theme == "light"))
 
 
-def _counts(hud: Hud, tick: Tick, data: bytes) -> Stepped:
-    """Recorded before decoding: a bad file is reported once, not on every tick, and shows no
-    counts rather than old ones that look current."""
-    if data == hud.seen:
-        return hud, (ReadInbox(tick),)
-    emptied = replace(hud, seen=data, counts=())
-    try:
-        counts = decode(data)
-    except msgspec.DecodeError as error:
-        return emptied, (Fail(error),)
-    return replace(emptied, counts=counts), (ReadInbox(tick),)
+def _fetched(hud: Hud, index: int, result: Counted | Failed) -> Stepped:
+    """Stored without drawing: the tick that follows draws it, and can't undo it by failing."""
+    entry = hud.entries[index]
+    counts = (*hud.counts[:index], count_of(entry, result), *hud.counts[index + 1 :])
+    filled = replace(hud, counts=counts, fetching=hud.fetching - {index})
+    match result:
+        case Failed(reason=reason):
+            return filled, (LogFailure(entry.label, reason),)
+        case Counted():
+            return filled, ()
 
 
 def _chosen(key: Key, value: str) -> str:
@@ -306,13 +332,14 @@ class HudView:
 
 
 def show_row(hud: Hud, light: bool, inbox: tuple[Message, ...]) -> Row:
-    """With no messages and no counts (no collector yet), a tick says glance is here. While
-    messages are waiting, the dot goes first."""
+    """With no messages and no entry answered yet, a tick says glance is here. While messages are
+    waiting, the dot goes first."""
     native = hud.look == "native"
-    if not inbox and not hud.counts:
+    counts = [count for count in hud.counts if isinstance(count, Count)]
+    if not inbox and not counts:
         return Row(light, native, (NoCounts("no counts yet"),))
     dot = (_dot(inbox),) if inbox else ()
-    return Row(light, native, (*dot, *(_shown(count, hud.labels) for count in hud.counts)))
+    return Row(light, native, (*dot, *(_shown(count, hud.labels) for count in counts)))
 
 
 def _dot(inbox: tuple[Message, ...]) -> Dot:
@@ -322,8 +349,8 @@ def _dot(inbox: tuple[Message, ...]) -> Dot:
 
 
 def _shown(count: Count, labels: Literal["icons", "text"]) -> Shown:
-    """ "" for 0, so only the symbol shows, and "!" for a provider that failed (-1). The
-    collector's top two levels get colour, and a failed count the most."""
+    """ "" for 0, so only the symbol shows, and "!" for a provider that failed (-1). The top two
+    levels get colour, and a failed count the most."""
     symbol = Label(count.label) if labels == "text" else Icon(count.icon)
     number = {0: "", -1: "!"}.get(count.value, str(count.value))
     level = LEVELS[2 if count.value < 0 else max(count.level - 1, 0)]

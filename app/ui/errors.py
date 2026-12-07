@@ -1,8 +1,9 @@
-"""The one place errors are caught: Python's error hook, at the border with Qt.
+"""The one place unexpected errors are caught: Python's error hook, at the border with Qt.
 
 PySide6 sends any error raised in our code while Qt is calling it (a key press, Enter, a timer,
 an overridden Qt method) to `sys.excepthook`, and keeps running. Errors during start-up reach it
-too, as the program ends. So nothing else in glance needs a `try`.
+too, as the program ends. Providers catch only the failures they expect
+(`app/providers/caught.py`).
 """
 
 from __future__ import annotations

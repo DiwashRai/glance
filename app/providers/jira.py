@@ -3,29 +3,41 @@ once."""
 
 import urllib.request
 from collections.abc import Sequence
+from functools import partial
 from typing import Annotated
 
 import msgspec
 
 from app.config import Table
-from app.core.collector import NonEmpty
-from app.core.providers import JiraPage, jira_next, jira_search, jira_search_url
+from app.core.collector import Counted, Failed, Job, NonEmpty
+from app.core.providers import HTTP_TIMEOUT, JiraPage, jira_next, jira_search, jira_search_url
+from app.providers.caught import CAUGHT, reason
 
 
 class _Config(msgspec.Struct):
-    base_url: NonEmpty
+    base_url: Annotated[str, msgspec.Meta(pattern=r"^https?://")]
     api_version: int | str
-    api_token: NonEmpty
+    # printable ASCII with no spaces, as an HTTP header allows
+    api_token: Annotated[str, msgspec.Meta(pattern=r"^[\x21-\x7e]+\Z")]
 
 
 class _Request(msgspec.Struct):
     jql: Annotated[tuple[NonEmpty, ...], msgspec.Meta(min_length=1)]
 
 
-def count(provider: Table, requests: Sequence[Table]) -> int:
+def parse(provider: Table, requests: Sequence[Table]) -> Job:
     config = msgspec.convert(provider, _Config)
     searches = [jql for request in requests for jql in msgspec.convert(request, _Request).jql]
-    return len({issue for jql in searches for issue in _issue_ids(config, jql)})
+    return partial(count, config, searches)
+
+
+def count(config: _Config, searches: Sequence[str]) -> Counted | Failed:
+    try:
+        issues = {issue for jql in searches for issue in _issue_ids(config, jql)}
+    except CAUGHT as error:
+        return Failed(reason("Jira", error))
+    else:
+        return Counted(len(issues))
 
 
 def _issue_ids(config: _Config, jql: str) -> set[str]:
@@ -42,7 +54,7 @@ def _issue_ids(config: _Config, jql: str) -> set[str]:
             },
             method="POST",
         )
-        with urllib.request.urlopen(request) as response:
+        with urllib.request.urlopen(request, timeout=HTTP_TIMEOUT) as response:
             page = msgspec.json.decode(response.read(), type=JiraPage)
         found.update(str(issue.id) for issue in page.issues)
         start = jira_next(start, page)

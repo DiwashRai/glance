@@ -10,16 +10,19 @@ commands it returns and feeds the answers back. The HUD on the taskbar has its o
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from datetime import datetime
 from typing import Literal, Protocol
 
+from app.core.collector import Counted, Entry, Failed
 from app.core.herdr import Reach, Reply
 from app.core.hud import (
     Choice,
-    CountsRead,
     Draw,
-    Fail,
+    Due,
+    Fetch,
+    Fetched,
     FindTaskbars,
     Hud,
     HudView,
@@ -27,9 +30,10 @@ from app.core.hud import (
     Keep,
     Key,
     Loaded,
+    LogFailure,
     Picked,
-    ReadCounts,
     ReadTheme,
+    Started,
     TaskbarsFound,
     ThemeRead,
     Ticked,
@@ -83,6 +87,8 @@ from app.core.session import (
 from app.core.taskbar import Found
 from app.core.timeline import TodayCard, hour_marks
 from app.store import Store
+
+logger = logging.getLogger("glance.hud")  # a child of "glance", so it reaches glance.log
 
 
 class Runner(Protocol):
@@ -206,23 +212,26 @@ class Kept(Protocol):
 
 
 class HudController:
-    """Joins the HUD's rules (`app.core.hud`) to the taskbars, the counts file, the kept choices
-    and the overlay's inbox. Each input is one method: `load()` once at start-up, for the menu,
-    `tick()` on the HUD's timer and whenever something it shows may have changed, and `picked()`
-    from the menu."""
+    """Joins the HUD's rules (`app.core.hud`) to the taskbars, the fetches, the kept choices and
+    the overlay's inbox. Each input is one method: `load()` once at start-up, for the menu,
+    `tick()` on the HUD's timer and whenever something it shows may have changed, `picked()` from
+    the menu, `start()` and `due()` to ask the providers, and `fetched()` when one has answered.
+    `fetch` starts asking an entry's provider and returns at once."""
 
     def __init__(
         self,
         overlay: Controller,
         taskbars: Taskbars,
-        counts: Callable[[], bytes],
+        fetch: Callable[[int], None],
         kept: Kept,
         labels: Literal["icons", "text"],
+        entries: tuple[Entry, ...],
     ) -> None:
         self.overlay = overlay
         self.taskbars = taskbars
-        self.counts = counts
+        self.fetch = fetch
         self.kept = kept
+        self.entries = entries
         self.hud = Hud(labels)
 
     def load(self) -> tuple[Choice, ...]:
@@ -231,6 +240,16 @@ class HudController:
 
     def picked(self, key: Key, value: str) -> HudView:
         self.handle(Picked(key, value))  # kept even if the tick after it fails
+        return self.tick()
+
+    def start(self) -> None:
+        self.handle(Started(self.entries))
+
+    def due(self) -> None:
+        self.handle(Due())
+
+    def fetched(self, index: int, result: Counted | Failed) -> HudView:
+        self.handle(Fetched(index, result))  # kept even if the tick after it fails
         return self.tick()
 
     def tick(self) -> HudView:
@@ -248,26 +267,26 @@ class HudController:
                 match command:
                     case Draw(view=drawn):
                         view = drawn
-                    case Fail(error=error):
-                        # Kept although the tick fails: the bad file's bytes are recorded, so it's
-                        # reported once, not on every tick
-                        self.hud = hud
-                        raise error
+
                     case _:
                         events += self.perform(command)
         self.hud = hud  # kept only after every command has succeeded
         return view
 
     def perform(
-        self, command: FindTaskbars | ReadTheme | ReadCounts | HudReadInbox | Keep
+        self, command: FindTaskbars | ReadTheme | Fetch | LogFailure | HudReadInbox | Keep
     ) -> tuple[HudEvent, ...]:
         match command:
             case FindTaskbars():
                 return (TaskbarsFound(self.taskbars.find_taskbars()),)
             case ReadTheme(tick=tick):
                 return (ThemeRead(tick, self.taskbars.light_taskbar()),)
-            case ReadCounts(tick=tick):
-                return (CountsRead(tick, self.counts()),)
+            case Fetch(index=index):
+                self.fetch(index)
+                return ()
+            case LogFailure(label=label, reason=reason):
+                logger.warning("%s failed: %s", label, reason)
+                return ()
             case HudReadInbox(tick=tick):
                 return (InboxRead(tick, self.overlay.session.inbox),)
             case Keep(key=key, value=value):
