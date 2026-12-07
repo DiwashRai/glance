@@ -1,7 +1,5 @@
 # Working on glance
 
-`docs/vision.md` says what we're building and why. Read it before starting a feature.
-
 ## Before you say you're done
 
 Run `just check` and `just test`; both must pass. Run `just health` and read it: it never fails, and
@@ -27,9 +25,10 @@ code goes. What is particular to glance:
   settings are `core/settings.py`, the collector's rules `core/collector.py` and
   `core/providers.py`, the command line's output `core/cli.py`. `app/controller.py` (`Controller`,
   `HudController`) only performs: it reads facts, calls `core` and carries out the commands that
-  come back. `app/ui` draws the views core computes. `store.py`, `herdr.py`, `config.py`,
-  `processes.py`, `providers/` and `win32/` talk to the outside and decide nothing. The entry points
-  read, call core and print or write what it returns.
+  come back. `app/ui` draws the views core computes. `store.py`, `counts.py`, `registry.py`,
+  `herdr.py`, `config.py`, `processes.py`, `providers/` and `win32/` talk to the outside and decide
+  nothing. A shell folder imports another only where `[tool.layout.imports]` lists it. The entry
+  points read, call core and print or write what it returns.
 - **Pure by default.** Every file under `app/` is checked as pure (no I/O, environment, clock,
   randomness, `Any` or untyped dicts) unless `[tool.layout]` in `pyproject.toml` lists it as impure.
   `app/core` is all pure; `app/ui`, `app/providers` and `app/win32` are impure, as are the top-level

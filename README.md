@@ -4,7 +4,6 @@
 
 A way to stay deeply focused on one task while still being able to _glance_ at what else is waiting
 on you (emails, code reviews, Jira), without context switching to email clients, browsers and so on.
-`docs/vision.md` says where it's going.
 
 Instructions are for Windows at the moment.
 
