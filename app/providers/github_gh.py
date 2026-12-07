@@ -7,7 +7,7 @@ from typing import Annotated
 import msgspec
 
 from app.config import NonEmpty, Table
-from app.utils import run_no_window
+from app.processes import run_no_window
 
 
 class _Request(msgspec.Struct):

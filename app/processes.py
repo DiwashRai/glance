@@ -1,3 +1,5 @@
+"""Runs other programs: the collector's providers call `gh` and PowerShell this way."""
+
 import subprocess
 from collections.abc import Sequence
 

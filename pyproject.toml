@@ -74,7 +74,7 @@ io_modules = ["PySide6", "tkinter", "ctypes", "http", "os"]  # also kept out of 
 impure = [
     "ui/*", "providers/*", "win32/*",
     "config.py", "controller.py", "counts.py", "herdr.py", "registry.py", "store.py",
-    "utils.py",
+    "processes.py",
 ]
 
 # Folder `a` may import folder `b` only when listed here; the declarations must not form a cycle.
