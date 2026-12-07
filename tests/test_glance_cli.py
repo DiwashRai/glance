@@ -71,6 +71,8 @@ def test_from_leaves_the_owner_a_message_never_a_task(
     assert capsys.readouterr().out == "left for the owner in glance\n"
     assert glance(config, "--from", "chief", "x" * 301) == 1
     assert capsys.readouterr().err.startswith("a message is 300 characters at most")
+    assert glance(config, "--from", "chief", " ") == 1
+    assert capsys.readouterr().err == "a message needs some text\n"
     data = config.parent / "data"
     (name,) = Store(data).inbox()
     message = inbox.message(name, Store(data).message(name))

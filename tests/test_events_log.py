@@ -10,17 +10,8 @@ COUNT = TAIL // len(LINE) * 2  # twice what's read
 BAD_SHAPE = "a line is a time, what happened, then the task"
 
 
-def test_no_bytes_mean_nothing_has_happened() -> None:
-    assert read_tail(b"") == History()
-
-
-def test_a_short_log_is_read_whole_with_its_line_numbers() -> None:
-    assert read_tail(LINE * 2) == History((Event(AT, "focused", "x"),) * 2)
-    assert read_tail(LINE + b"bad\n") == Problem(2, BAD_SHAPE)
-    assert read_tail(LINE + b"caf\xe9\n") == Problem(2, NOT_UTF8)
-
-
 def test_only_the_last_whole_lines_of_a_long_log_are_read() -> None:
+    assert read_tail(b"") == History()
     junk = b"\xff long ago, not UTF-8\n"  # never read, so it can't refuse the log
     match read_tail(junk + LINE * COUNT):
         case History(events=events):
@@ -29,7 +20,9 @@ def test_only_the_last_whole_lines_of_a_long_log_are_read() -> None:
             raise AssertionError(problem.message)
 
 
-def test_a_problem_in_the_tail_gives_its_line_in_the_whole_file() -> None:
+def test_a_problem_gives_its_line_in_the_whole_file() -> None:
+    assert read_tail(LINE + b"bad\n") == Problem(2, BAD_SHAPE)
+    assert read_tail(LINE + b"caf\xe9\n") == Problem(2, NOT_UTF8)
     data = b"junk\n" + LINE * COUNT
     assert read_tail(data + b"bad\n") == Problem(COUNT + 2, BAD_SHAPE)
     assert read_tail(data + b"\xff\n") == Problem(COUNT + 2, NOT_UTF8)

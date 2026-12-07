@@ -20,11 +20,8 @@ MORE = "put more in a file and give its path"
 TOO_LONG = Rejected(f"a message is {MESSAGE_MOST} characters at most: {MORE}")
 
 
-def test_a_message_file_is_named_by_when_it_came_and_who_from() -> None:
+def test_a_message_file_is_named_by_when_it_came_and_who_from_and_read_back() -> None:
     assert file_name("chief", AT) == NAME
-
-
-def test_a_message_is_read_back_from_its_name_and_text() -> None:
     assert message(NAME, "notes are ready") == Message("chief", "12:41", "notes are ready", NAME)
     assert message("20261019-124100123456-a-b.txt", "").sender == "a-b"
     with pytest.raises(ValueError, match="isn't a message file"):

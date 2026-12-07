@@ -67,8 +67,5 @@ def test_bad_values_name_the_problem(text: str, error: str) -> None:
 def test_a_data_folder_is_relative_to_the_config_file_unless_absolute() -> None:
     assert data_folder(Path("data"), CONFIG) == CONFIG / "data"
     assert data_folder(DATA, CONFIG) == DATA
-
-
-def test_no_data_folder_is_glance_under_local_app_data() -> None:
     local = Path("C:/Users/me/AppData/Local")
     assert default_data_folder(local) == local / "glance"

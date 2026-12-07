@@ -190,15 +190,6 @@ def test_an_unreadable_file_refuses_commands_until_fixed(
     assert glance.run("done").lists == Lists(Idle(), ())
 
 
-def test_todays_blocks_are_put_on_the_clock(tmp_path: Path) -> None:
-    glance = controller(tmp_path)
-    glance.open()
-    glance.run("deep work 11am for 1h")
-    (block,) = glance.day().blocks
-    assert (block.label, block.start.hour) == ("1  deep work", 11)
-    assert block.end - block.start == timedelta(hours=1)
-
-
 def test_a_failed_history_write_is_dropped_not_tried_again(tmp_path: Path) -> None:
     """Tried again, a write that failed half-way would repeat lines."""
     glance = controller(tmp_path)

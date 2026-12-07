@@ -56,9 +56,6 @@ def test_only_the_slots_and_spans_on_the_scale_are_shown() -> None:
         Bar("fix", at(9, 15), NOW, going=True),
     )
     assert card.hint == ""  # a plan, even one off the scale, needs no hint
-
-
-def test_with_no_plan_the_card_says_how_to_make_one() -> None:
     day = Day(NOW, MIDNIGHT, problem="events.log line 2: x")
     card = show_today(day, in_utc(day))
     assert (card.hint, card.problem) == (NO_PLAN, "events.log line 2: x")

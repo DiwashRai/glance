@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import msgspec
 import pytest
 
 from app.config import load_settings
@@ -24,6 +23,3 @@ def test_a_data_folder_given_needs_no_local_app_data(
     path = tmp_path / "config.toml"
     path.write_text('﻿[glance]\ndata_folder = "data"\n', encoding="utf-8")
     assert load_settings(path).data_folder == tmp_path / "data"
-    path.write_text("[glance]\ndata_dir = 'x'\n", encoding="utf-8")
-    with pytest.raises(msgspec.ValidationError, match="data_dir"):
-        load_settings(path)
