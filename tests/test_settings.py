@@ -41,7 +41,7 @@ def test_load_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.delenv("LOCALAPPDATA")  # a data folder that's given needs none
     path = tmp_path / "config.toml"
-    path.write_text(f"﻿{CONFIG}", encoding="utf-8")  # as Notepad saves it
+    path.write_text(CONFIG, encoding="utf-8-sig")  # as Notepad saves it
     words = CommandWords(park=("later",), star=("highlight",))
     assert load_settings(path) == Settings(
         tmp_path / "data", words, HudSettings(labels="text"), tmp_path / "data" / "status.json"

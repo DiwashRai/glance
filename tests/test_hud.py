@@ -1,108 +1,123 @@
+"""The HUD, through its controller, with Windows and the counts file faked."""
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import msgspec
 import pytest
 
+from app.controller import Controller, HudController
 from app.core.counts import Count
-from app.core.hud import (
-    Command,
-    CountsRead,
-    Dot,
-    Draw,
-    Event,
-    FindTaskbars,
-    Hud,
-    HudView,
-    Icon,
-    InboxRead,
-    Keep,
-    Label,
-    Loaded,
-    NoCounts,
-    Picked,
-    ReadCounts,
-    ReadInbox,
-    ReadTheme,
-    Row,
-    Shown,
-    TaskbarsFound,
-    ThemeRead,
-    Ticked,
-    show_menu,
-    show_row,
-    step,
-)
-from app.core.model import Message
+from app.core.herdr import ViaHerdr
+from app.core.hud import Dot, Hud, Icon, Label, NoCounts, Row, Shown, show_row
+from app.core.model import CommandWords, Message
 from app.core.taskbar import Found, Rect
+from app.herdr import Herdr
+from app.store import Store
 
+NOW = datetime(2026, 10, 17, 9, 58, 40, tzinfo=UTC)
 SCREEN = Rect(0, 0, 1920, 1080)
 SHOWING = (Found(Rect(0, 1032, 1920, 1080), SCREEN, topmost=True, tray_left=1700),)
 HIDDEN = (Found(Rect(0, 1032, 1920, 1080), SCREEN, topmost=False, tray_left=1700),)
 DATA = b'{"f": [["mail", "mail", 18, 2]]}'
-MAIL = Count("mail", "mail", 18, 2)
+
+
+class Windows:
+    """The taskbars, the counts file and the kept choices, with each read written down."""
+
+    def __init__(
+        self,
+        kept: dict[str, str],
+        found: tuple[Found, ...] = SHOWING,
+        light: bool = True,
+        data: tuple[bytes, ...] = (DATA,),
+    ) -> None:
+        self.choices = kept
+        self.found = found
+        self.light = light
+        self.data = list(data)
+        self.read: list[str] = []
+
+    def find_taskbars(self) -> tuple[Found, ...]:
+        self.read.append("taskbars")
+        return self.found
+
+    def light_taskbar(self) -> bool:
+        self.read.append("theme")
+        return self.light
+
+    def counts(self) -> bytes:
+        self.read.append("counts")
+        return self.data.pop(0) if len(self.data) > 1 else self.data[0]  # the last one stays
+
+    def kept(self, key: str) -> str:
+        return self.choices.get(key, "")
+
+    def keep(self, key: str, value: str) -> None:
+        self.choices[key] = value
+
+
+def hud(folder: Path, windows: Windows) -> HudController:
+    overlay = Controller(Store(folder), CommandWords(), lambda: NOW, ViaHerdr(), Herdr(()))
+    return HudController(overlay, windows, windows.counts, windows, "icons")
+
+
+EVERY = ["taskbars", "theme", "counts"]
+NO_THEME = ["taskbars", "counts"]
+
+
+@pytest.mark.parametrize(
+    ("kept", "found", "taskbar_light", "read", "light"),
+    [
+        ({}, HIDDEN, True, ["taskbars"], None),  # none showing: nothing else is read
+        ({"look": "native", "theme": "dark"}, SHOWING, True, EVERY, True),  # matches the taskbar
+        ({"theme": "system"}, SHOWING, True, EVERY, True),
+        ({"theme": "light"}, SHOWING, False, NO_THEME, True),  # picked: no read
+        ({"theme": "dark"}, SHOWING, True, NO_THEME, False),
+    ],
+)
+def test_a_tick_reads_only_what_it_needs(
+    tmp_path: Path,
+    kept: dict[str, str],
+    found: tuple[Found, ...],
+    taskbar_light: bool,
+    read: list[str],
+    light: bool | None,
+) -> None:
+    windows = Windows(kept, found, taskbar_light)
+    glance = hud(tmp_path, windows)
+    glance.load()
+    row = glance.tick().row
+    assert (windows.read, row and row.light) == (read, light)
+
+
+def test_the_menu_ticks_what_is_in_use_and_a_pick_is_kept_then_drawn(tmp_path: Path) -> None:
+    windows = Windows({"theme": "light", "look": "gone"})  # an old kept value falls back
+    glance = hud(tmp_path, windows)
+    ticked = {
+        (choice.key, option.value)
+        for choice in glance.load()
+        for option in choice.options
+        if option.ticked
+    }
+    assert ticked == {("theme", "light"), ("look", "box")}
+    row = glance.tick().row
+    assert row and row.light
+    row = glance.picked("theme", "dark").row
+    assert windows.choices["theme"] == "dark" and row and not row.light
+
+
+def test_a_bad_counts_file_is_reported_once(tmp_path: Path) -> None:
+    glance = hud(tmp_path, Windows({}, data=(DATA, b"not json", b"not json")))
+    glance.tick()
+    with pytest.raises(msgspec.DecodeError):
+        glance.tick()
+    row = glance.tick().row
+    assert row and row.items == (NoCounts("no counts yet"),)
 
 
 def message(sender: str) -> Message:
     return Message(sender, "12:41", "hi", f"{sender}.txt")
-
-
-def tick(
-    hud: Hud,
-    found: tuple[Found, ...] = SHOWING,
-    light: bool = True,
-    data: bytes = DATA,
-    inbox: tuple[Message, ...] = (),
-) -> tuple[Hud, list[Command]]:
-    """A tick, with each read answered from these values: the HUD after it, and every command."""
-    done: list[Command] = []
-    events: list[Event] = [Ticked()]
-    while events:
-        hud, commands = step(hud, events.pop(0))
-        done += commands
-        for command in commands:
-            match command:
-                case FindTaskbars():
-                    events.append(TaskbarsFound(found))
-                case ReadTheme(tick=read):
-                    events.append(ThemeRead(read, light))
-                case ReadCounts(tick=read):
-                    events.append(CountsRead(read, data))
-                case ReadInbox(tick=read):
-                    events.append(InboxRead(read, inbox))
-                case _:
-                    pass
-    return hud, done
-
-
-def kinds(commands: list[Command]) -> list[type]:
-    return [type(command) for command in commands]
-
-
-def drawn(commands: list[Command]) -> HudView:
-    match commands[-1]:
-        case Draw(view=view):
-            return view
-        case other:
-            raise AssertionError(other)
-
-
-EVERY = [FindTaskbars, ReadTheme, ReadCounts, ReadInbox, Draw]
-NO_THEME = [FindTaskbars, ReadCounts, ReadInbox, Draw]
-
-
-@pytest.mark.parametrize(
-    ("hud", "found", "taskbar_light", "asked", "light"),
-    [
-        (Hud(), HIDDEN, True, [FindTaskbars, Draw], None),  # none showing: nothing else is read
-        (Hud(look="native", theme="dark"), SHOWING, True, EVERY, True),  # matches the taskbar
-        (Hud(theme="system"), SHOWING, True, EVERY, True),
-        (Hud(theme="light"), SHOWING, False, NO_THEME, True),  # picked: no read
-        (Hud(theme="dark"), SHOWING, True, NO_THEME, False),
-    ],
-)
-def test_a_tick_reads_only_what_it_needs(
-    hud: Hud, found: tuple[Found, ...], taskbar_light: bool, asked: list[type], light: bool | None
-) -> None:
-    _, done = tick(hud, found, taskbar_light)
-    row = drawn(done).row
-    assert (kinds(done), row and row.light) == (asked, light)
 
 
 def test_the_row_is_the_dot_then_each_count_or_a_tick_when_there_is_nothing() -> None:
@@ -125,17 +140,3 @@ def test_the_row_is_the_dot_then_each_count_or_a_tick_when_there_is_nothing() ->
         Shown(Label("mail"), "18", True, "high", "mail: 18"),
     )
     assert show_row(Hud(look="native"), False, ()) == Row(False, True, (NoCounts("no counts yet"),))
-
-
-def test_the_menu_ticks_what_is_in_use_and_an_old_kept_value_falls_back() -> None:
-    hud, commands = step(Hud(), Loaded("dark", "gone"))
-    assert commands == ()
-    ticked = {
-        (choice.key, option.value)
-        for choice in show_menu(hud)
-        for option in choice.options
-        if option.ticked
-    }
-    assert ticked == {("theme", "dark"), ("look", "box")}
-    hud, commands = step(hud, Picked("look", "native"))
-    assert (hud.look, commands) == ("native", (Keep("look", "native"),))
