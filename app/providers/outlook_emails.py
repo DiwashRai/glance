@@ -8,7 +8,8 @@ from typing import Annotated
 
 import msgspec
 
-from app.config import NonEmpty, Table
+from app.config import Table
+from app.core.collector import NonEmpty
 from app.processes import run_no_window
 
 _SCRIPT_PATH = Path(__file__).with_name("get_outlook_unread.ps1")

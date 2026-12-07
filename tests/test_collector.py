@@ -10,7 +10,7 @@ import msgspec
 import pytest
 
 import update_status
-from app.config import CountsRow
+from app.core.counts import Count
 from app.providers import github_gh, jira, outlook_emails, todoist
 
 
@@ -37,20 +37,14 @@ def fresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     outlook_emails.unread.cache_clear()
 
 
-def test_the_demo_config_counts_down_and_is_written_a_row_to_a_line() -> None:
+def test_the_demo_config_counts_down() -> None:
     config = update_status.load_config(Path(__file__).parents[1] / "config.toml")
     rows = update_status.build_status_rows(config)
-    assert [(label, count) for label, _, count, _ in rows] == [
+    assert [(row.label, row.value) for row in rows] == [
         ("email/inbox", 13),
         ("tasks/today", 7),
         ("github/reviews", 2),
     ]
-    rows = [("email/inbox", "mail", 13, 2), ("tasks/today", "todo", 7, 2)]
-    assert update_status.counts_json(rows) == (
-        '{\n  "f": [\n    ["email/inbox", "mail", 13, 2],\n    ["tasks/today", "todo", 7, 2]\n'
-        "  ]\n}\n"
-    )
-    assert update_status.counts_json([]) == '{\n  "f": [\n  ]\n}\n'
 
 
 def test_an_entry_that_fails_is_minus_one_and_the_others_still_count() -> None:
@@ -58,8 +52,8 @@ def test_an_entry_that_fails_is_minus_one_and_the_others_still_count() -> None:
     providers += '[providers.odd]\nkind = "fax"\n'  # no such provider
     text = providers + entry("demo", "ok") + entry("missing", "a") + entry("odd", "b")
     text += entry("demo", "c", requests="[]")  # would count 0, as if all done
-    rows: list[CountsRow] = update_status.build_status_rows(collector(text))
-    assert rows == [("ok", "", 3, 3), ("a", "", -1, 3), ("b", "", -1, 3), ("c", "", -1, 3)]
+    rows = update_status.build_status_rows(collector(text))
+    assert rows == [Count("ok", "", 3, 3), *(Count(label, "", -1, 3) for label in "abc")]
 
 
 def test_a_bad_config_is_refused_naming_the_key() -> None:

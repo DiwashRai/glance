@@ -5,15 +5,10 @@ from __future__ import annotations
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated
-
-import msgspec
 
 from app.core.settings import Settings, data_folder, default_data_folder, parse, settings
 
-NonEmpty = Annotated[str, msgspec.Meta(min_length=1)]
 type Table = Mapping[str, object]  # a TOML table, before the provider it's for checks it
-type CountsRow = tuple[str, str, int, int]  # label, icon, count, level
 
 
 def default_config(home: Path) -> Path:

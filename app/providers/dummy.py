@@ -6,7 +6,8 @@ from pathlib import Path
 
 import msgspec
 
-from app.config import CountsRow, NonEmpty, Table
+from app.config import Table
+from app.core.collector import NonEmpty
 
 
 class _Config(msgspec.Struct):
@@ -20,7 +21,7 @@ class _Request(msgspec.Struct):
 
 
 class _Counts(msgspec.Struct):
-    f: tuple[CountsRow, ...] = ()
+    f: tuple[tuple[str, str, int, int], ...] = ()  # label, icon, count, level
 
 
 def count(provider: Table, requests: Sequence[Table]) -> int:
