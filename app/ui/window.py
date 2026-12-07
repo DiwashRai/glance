@@ -15,7 +15,9 @@ from PySide6.QtCore import QElapsedTimer, QEvent, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QHideEvent, QKeySequence, QMouseEvent, QShortcut
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QSizePolicy, QVBoxLayout, QWidget
 
-from app.controller import Controller, View
+from app.controller import Controller
+from app.core.inbox import InboxCard
+from app.core.session import View
 from app.ui import parts, theme
 from app.ui.theme import styled
 from app.ui.timeline import TodayCard
@@ -51,7 +53,7 @@ class Window(QWidget):
         self.message = parts.message_line()
         self.inbox = parts.InboxCard()
         self.input = self.prompt.input
-        self._lay_out(parts.hints(controller.words))
+        self._lay_out(parts.hints(controller.hints()))
 
         self.held_for = QElapsedTimer()
         self.peeking = False  # the keys were seen down at PEEK_MS
@@ -132,7 +134,8 @@ class Window(QWidget):
     def _appear(self) -> None:
         """Re-read the lists, then show it on the screen under the mouse, without taking the
         focus."""
-        self.draw(self.controller.open())
+        self.controller.open()
+        self.draw(self.controller.redraw(self.input.text()))
         under_mouse = QGuiApplication.screenAt(QCursor.pos()) or self.screen()
         self._show_on(under_mouse.availableGeometry())
 
@@ -183,35 +186,35 @@ class Window(QWidget):
         self.backdrop.hide()
 
     def run(self) -> None:
-        view = self.controller.run(self.input.text())
-        if view.accepted:
+        ran = self.controller.run(self.input.text())
+        if ran.accepted:
             self.input.clear()
-        self.draw(view)
+        self.draw(self.controller.redraw(self.input.text()))
         self.controller.write_history()  # after drawing, so a failure here can't leave it stale
 
     def _preview(self) -> None:
-        self.prompt.show_preview(self.controller.preview(self.input.text()))
+        self.prompt.show_preview(self.controller.typed(self.input.text()))
 
     def draw(self, view: View) -> None:
-        self.active.show_active(view.lists.active)
-        self.focus.show_focus(view.lists.focus)
-        parts.show_parked(self.parked, view.lists.parked)
-        parts.show_quick(self.quick, view.lists.quick)
-        self.today.show_day(self.controller.day())
-        self._say(view.problem or view.message, _tone(view))
-        self.show_inbox()
-        self._preview()  # the lists may have changed under what's typed
+        self.active.show_active(view.cards.active)
+        self.focus.show_focus(view.cards.focus)
+        self.parked.show_rows(view.cards.queue)
+        self.quick.show_rows(view.cards.quick)
+        self.today.show_day(view.today)
+        self._say(view.message, view.tone)
+        self.show_inbox(view.inbox)
+        self.prompt.show_preview(view.prompt)  # the lists may have changed under what's typed
 
-    def show_inbox(self) -> None:
+    def show_inbox(self, inbox: InboxCard | None) -> None:
         """On each draw, and when the app sees a message come or go."""
-        self.inbox.show_inbox(self.controller.inbox)
+        self.inbox.show_inbox(inbox)
         if self.isVisible():
             self._fit(self.screen().availableGeometry())
 
     def show_error(self, message: str) -> None:
         """Called by the error hook. Redraws from what the controller holds (which is saved) and
         shows the window if it was hidden. It doesn't re-read tasks.md, so it can't fail again."""
-        self.draw(View(self.controller.lists))
+        self.draw(self.controller.redraw(self.input.text()))
         self._say(f"error: {message}", "error")
         self.watch.stop()  # an error turns a peek into a window that stays
         self._show_on(self.screen().availableGeometry())
@@ -249,10 +252,3 @@ class Backdrop(QWidget):
         """On release, not press, so the release can't land on the app underneath."""
         super().mouseReleaseEvent(event)
         self.clicked()
-
-
-def _tone(view: View) -> str:
-    """The message line's colour: plain for a change, orange for a refusal, red for a problem."""
-    if view.problem:
-        return "error"
-    return "done" if view.accepted else "refused"

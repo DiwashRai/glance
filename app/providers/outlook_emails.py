@@ -8,8 +8,10 @@ from typing import Annotated
 
 import msgspec
 
-from app.types import NonEmpty, Table
-from app.utils import run_no_window
+from app.config import Table
+from app.core.collector import NonEmpty
+from app.core.providers import outlook_numbers, outlook_unread
+from app.processes import run_no_window
 
 _SCRIPT_PATH = Path(__file__).with_name("get_outlook_unread.ps1")
 Unread = Annotated[int, msgspec.Meta(ge=0)]
@@ -30,12 +32,9 @@ class _Failed(msgspec.Struct):
 def count(provider: Table, requests: Sequence[Table]) -> int:
     store = msgspec.convert(provider, _Config).outlook_store.lower()
     folders = [name for request in requests for name in msgspec.convert(request, _Request).folders]
-    numbered = {name: str(int(name)) for name in folders if name.isdigit()}  # "06" is 6
-    counts = unread(store, tuple(sorted(set(numbered.values()))))
-    return sum(
-        counts["default"][numbered[name]] if name in numbered else counts[store][name.lower()]
-        for name in folders
-    )
+    numbers = outlook_numbers(folders)
+    counts = unread(store, tuple(sorted(set(numbers.values()))))
+    return outlook_unread(folders, store, numbers, counts)
 
 
 @functools.cache

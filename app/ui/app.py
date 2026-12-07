@@ -1,4 +1,4 @@
-"""Starts glance: settings, the single-instance lock, the error hook, the store, then the shell
+"""Starts glance: the error hook, settings, the single-instance lock, the store, then the shell
 (the window, the tray icon and Ctrl+Space)."""
 
 from __future__ import annotations
@@ -12,26 +12,30 @@ from pathlib import Path
 from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtWidgets import QApplication
 
+from app import counts, registry
 from app.config import default_config, load_settings
-from app.controller import Agents, Controller
+from app.controller import Controller, HudController, Runner
+from app.core.herdr import Reach
+from app.core.settings import default_data_folder
 from app.store import Store
 from app.ui.errors import ErrorHook
 from app.ui.shell import Shell
+from app.win32 import taskbar
 
 
 class AlreadyRunning(RuntimeError):
     pass
 
 
-def run(app: QApplication, home: Path, argv: list[str], agents: Agents) -> int:
-    """`home` is where glance lives: the folder with config.toml. `agents` are the ones a line
-    starting with spaces is sent to (herdr's).
+def run(app: QApplication, home: Path, argv: list[str], reach: Reach, herdr: Runner | None) -> int:
+    """`home` is where glance lives: the folder with config.toml. `reach` is how a line starting
+    with spaces reaches the agent, and `herdr` runs herdr when it's installed.
 
     The entry point owns `app`, so it outlives this function: a start-up error unwinds `run`,
     and the error hook still needs a live QApplication to show its message box.
     """
     hook = ErrorHook()
-    hook.install(Path(os.environ["LOCALAPPDATA"]) / "glance" / "glance.log")
+    hook.install(default_data_folder(Path(os.environ["LOCALAPPDATA"])) / "glance.log")
 
     settings = load_settings(config_path(home, argv))
     settings.data_folder.mkdir(parents=True, exist_ok=True)
@@ -40,11 +44,15 @@ def run(app: QApplication, home: Path, argv: list[str], agents: Agents) -> int:
         raise AlreadyRunning("glance is already running")
     hook.log_to(settings.data_folder / "glance.log")
 
-    controller = Controller(Store(settings.data_folder), settings.words, _now, agents)
+    controller = Controller(Store(settings.data_folder), settings.words, _now, reach, herdr)
     # Read now, so an error before the overlay first opens (a bad counts file, say) is shown
     # over the real lists and today's history, not empty ones
     controller.open()
-    shell = Shell(app, controller, settings.hud, settings.counts_file)
+    counts_file = settings.counts_file
+    hud = HudController(
+        controller, taskbar, lambda: counts.read(counts_file), registry, settings.hud.labels
+    )
+    shell = Shell(app, controller, hud)
     shell.start()
     # Only now do errors go to the window: one during start-up (Ctrl+Space taken, say) must
     # reach the message box, not a hidden window.

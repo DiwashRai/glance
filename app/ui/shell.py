@@ -6,38 +6,25 @@ time."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 
-from PySide6.QtCore import QCoreApplication, QFileSystemWatcher, QSettings, Qt
-from PySide6.QtGui import QAction, QActionGroup, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QCoreApplication, QFileSystemWatcher, Qt
+from PySide6.QtGui import QActionGroup, QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from app.controller import Controller
-from app.core.model import HudSettings
+from app.controller import Controller, HudController
+from app.core.hud import Choice, Key
 from app.ui.hud import Hud
 from app.ui.window import Window
 from app.win32.hotkey import Hotkey
 
-# The HUD's choices in the menu: each setting, its title, then its options, the default first
-CHOICES = (
-    # The box's theme: the tray-native look always matches the taskbar
-    ("theme", "HUD theme", (("system", "System default"), ("light", "Light"), ("dark", "Dark"))),
-    ("look", "HUD look", (("box", "Box"), ("native", "Tray-native"))),
-)
-
 
 class Shell:
-    def __init__(
-        self, app: QApplication, controller: Controller, hud: HudSettings, counts_file: Path
-    ) -> None:
+    def __init__(self, app: QApplication, controller: Controller, hud: HudController) -> None:
         self.controller = controller
         self.window = Window(controller)
-        self.kept = QSettings("glance", "glance")  # what's picked from the menu, in the registry
-        picked = {key: self._kept(key, options) for key, _, options in CHOICES}
-        menu = _menu(self.window, picked, self._picked)
-        self.hud = Hud(hud, lambda: controller.inbox, counts_file, self.window.open, menu)
-        self.hud.picked = picked
-        controller.read_inbox()  # which creates the folder, to watch
+        menu = _menu(self.window, hud.load(), self._picked)
+        self.hud = Hud(hud, self.window.open, menu)
+        controller.inbox_changed()  # read again, which creates the folder, to watch
         self.watcher = QFileSystemWatcher([str(controller.store.inbox_path)])
         self.watcher.directoryChanged.connect(self._inbox_changed)
         self.hotkey = Hotkey(self.window.pressed)
@@ -64,20 +51,12 @@ class Shell:
 
     def _inbox_changed(self, _folder: str) -> None:
         """A message came, or one was cleared: the HUD, and the overlay if it's open, show it."""
-        self.controller.read_inbox()
+        inbox = self.controller.inbox_changed()
         self.hud.tick()
-        self.window.show_inbox()
+        self.window.show_inbox(inbox)
 
-    def _kept(self, key: str, options: tuple[tuple[str, str], ...]) -> str:
-        """As last picked, or the default: also for a registry edited by hand."""
-        kept = str(self.kept.value(f"hud/{key}", ""))
-        return kept if kept in dict(options) else options[0][0]
-
-    def _picked(self, action: QAction) -> None:
-        key, value = str(action.data()).split("=")
-        self.hud.picked[key] = value
-        self.kept.setValue(f"hud/{key}", value)
-        self.hud.tick()
+    def _picked(self, key: Key, value: str) -> None:
+        self.hud.picked(key, value)
 
 
 def _tray(window: Window, menu: QMenu) -> QSystemTrayIcon:
@@ -87,20 +66,21 @@ def _tray(window: Window, menu: QMenu) -> QSystemTrayIcon:
     return tray
 
 
-def _menu(window: Window, picked: dict[str, str], chose: Callable[[QAction], None]) -> QMenu:
-    """Open, the HUD's choices (the ones in use ticked), and quit."""
+def _menu(window: Window, choices: tuple[Choice, ...], chose: Callable[[Key, str], None]) -> QMenu:
+    """Open, the HUD's choices, and quit."""
     menu = QMenu(window)
     menu.addAction("Open  (Ctrl+Space)").triggered.connect(window.open)
-    for key, title, options in CHOICES:
-        submenu = menu.addMenu(title)
+    for choice in choices:
+        submenu = menu.addMenu(choice.title)
         group = QActionGroup(submenu)  # one ticked at a time
-        for value, name in options:
-            action = submenu.addAction(name)
-            action.setData(f"{key}={value}")
+        for option in choice.options:
+            action = submenu.addAction(option.name)
             action.setCheckable(True)
-            action.setChecked(value == picked[key])
+            action.setChecked(option.ticked)
+            action.triggered.connect(
+                lambda _checked=False, choice=choice, option=option: chose(choice.key, option.value)
+            )
             group.addAction(action)
-        group.triggered.connect(chose)
     menu.addSeparator()
     menu.addAction("Quit glance").triggered.connect(QCoreApplication.quit)
     return menu

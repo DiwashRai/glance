@@ -1,4 +1,4 @@
-"""The edge to herdr, with a fake herdr: a Python script that answers the way herdr would."""
+"""herdr: the process, with a Python script standing in for it, and what its answers mean."""
 
 import json
 import sys
@@ -6,68 +6,70 @@ from pathlib import Path
 
 import pytest
 
-from app.herdr import Herdr, NoHerdr
+from app.core.herdr import Answer, Gone, NoAnswer, Reply, checked, marked, sent
+from app.herdr import Herdr
+
+SCRIPT = """\
+import json, sys
+open({asked!r}, "a").write(json.dumps(sys.argv[1:]) + "\\n")
+sys.stdout.write("out")
+sys.stderr.write("err")
+sys.exit(3)
+"""
 
 
-def fake(folder: Path, out: str = "", err: str = "", code: int = 0) -> Herdr:
+def test_herdr_process(tmp_path: Path) -> None:
     """A herdr that doesn't answer in time isn't tested here: that needs the real clock."""
-    script = folder / "herdr.py"
-    lines = ["import sys", f"sys.stdout.write({out!r})", f"sys.stderr.write({err!r})"]
-    script.write_text("\n".join([*lines, f"sys.exit({code})"]), encoding="utf-8")
-    return Herdr((sys.executable, str(script)), check_s=10, send_s=10)
-
-
-def failed(code: str, message: str) -> str:
-    """herdr's failure: its JSON on stderr, with exit code 1."""
-    return json.dumps({"error": {"code": code, "message": message}})
-
-
-def status(state: str) -> str:
-    return json.dumps({"result": {"agent": {"agent_status": state}}})
-
-
-@pytest.mark.parametrize(
-    ("answer", "said"),
-    [
-        ({"out": status("idle")}, ""),
-        ({"err": failed("agent_not_found", "x"), "code": 1}, "chief isn't running"),
-        ({"out": status("blocked")}, "chief is waiting on a question in its pane"),
-        # an unknown code: herdr's message, as one line, with JSON's escapes undone
-        (
-            {"err": failed("new_code", 'no {socket} at "C:\\h"\nrun herdr'), "code": 1},
-            'chief: no {socket} at "C:\\h" run herdr',
-        ),
-        ({"err": "it crashed\n", "code": 3}, "chief: it crashed"),  # not herdr's JSON: as it is
-        ({"code": 3}, "chief: herdr exited with 3"),
-    ],
-)
-def test_herdrs_answer_becomes_a_sentence_never_an_error(
-    tmp_path: Path, answer: dict[str, str | int], said: str
-) -> None:
-    herdr = fake(
-        tmp_path, str(answer.get("out", "")), str(answer.get("err", "")), int(answer.get("code", 0))
-    )
-    assert herdr.check("chief") == said
-
-
-def test_a_line_is_marked_as_from_glance_but_a_slash_command_isnt(tmp_path: Path) -> None:
     script = tmp_path / "herdr.py"
-    typed = tmp_path / "typed.txt"
-    script.write_text(f"import sys\nopen({str(typed)!r}, 'a').write(sys.argv[-1] + '\\n')")
+    asked = tmp_path / "asked.txt"
+    script.write_text(SCRIPT.format(asked=str(asked)))
     herdr = Herdr((sys.executable, str(script)), check_s=10, send_s=10)
-    assert herdr.send("chief", "move deep work") == ""
-    assert herdr.send("chief", "/compact") == ""
-    assert typed.read_text().splitlines() == ["[via glance] move deep work", "/compact"]
-
-
-def test_a_herdr_that_cant_be_run_is_said_so(tmp_path: Path) -> None:
-    """Gone since start-up, or half-way through an update."""
+    assert herdr.check("chief") == Answer(3, "out", "err")
+    assert herdr.send("chief", marked('say "hi" & wait')) == Answer(3, "out", "err")
+    assert [json.loads(line) for line in asked.read_text().splitlines()] == [
+        ["agent", "get", "chief"],
+        ["agent", "prompt", "chief", '[via glance] say "hi" & wait'],  # one argument, as typed
+    ]
+    # Gone since start-up, or half-way through an update
     broken = tmp_path / "broken.exe"
     broken.write_bytes(b"")
     for program in (tmp_path / "gone.exe", broken):
-        assert (
-            Herdr((str(program),))
-            .send("chief", "hi")
-            .startswith("restart glance: herdr can't be run")
-        )
-    assert NoHerdr().send("chief", "hi") == "chief isn't running: herdr isn't installed"
+        assert Herdr((str(program),)).send("chief", "hi") == Gone()
+
+
+def failed(code: str, message: str) -> Answer:
+    """herdr's failure: its JSON on stderr, with exit code 1."""
+    return Answer(1, "", json.dumps({"error": {"code": code, "message": message}}))
+
+
+def status(state: str) -> Answer:
+    return Answer(0, json.dumps({"result": {"agent": {"agent_status": state}}}), "")
+
+
+@pytest.mark.parametrize(
+    ("reply", "to_a_check", "to_a_line"),
+    [
+        (status("idle"), "", ""),
+        # a line is typed in all the same
+        (status("blocked"), "chief is waiting on a question in its pane", ""),
+        (failed("agent_not_found", "x"), "chief isn't running", "chief isn't running"),
+        (failed("server_not_running", "x"), "herdr isn't running", "herdr isn't running"),
+        # an unknown code: herdr's message, as one line, with JSON's escapes undone
+        (
+            failed("new_code", 'no {socket} at "C:\\h"\nrun herdr'),
+            'chief: no {socket} at "C:\\h" run herdr',
+            'chief: no {socket} at "C:\\h" run herdr',
+        ),
+        # not herdr's JSON: as it is
+        (Answer(3, "", "it crashed\n"), "chief: it crashed", "chief: it crashed"),
+        (Answer(3, "", ""), "chief: herdr exited with 3", "chief: herdr exited with 3"),
+        (
+            NoAnswer(),
+            "herdr didn't answer",
+            "herdr didn't answer: check chief's pane before sending it again",
+        ),
+        (Gone(), "restart glance: herdr can't be run", "restart glance: herdr can't be run"),
+    ],
+)
+def test_herdr_reply(reply: Reply, to_a_check: str, to_a_line: str) -> None:
+    assert (checked("chief", reply), sent("chief", reply)) == (to_a_check, to_a_line)

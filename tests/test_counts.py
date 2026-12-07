@@ -1,36 +1,31 @@
-from pathlib import Path
-
 import msgspec
 import pytest
 
-from app.counts import Count, CountsFile
+from app.core.counts import Count, decode, encode
 
 
-def test_reads_the_collectors_file_and_rereads_when_it_changes(tmp_path: Path) -> None:
-    path = tmp_path / "status.json"
-    counts = CountsFile(path)
-    assert counts.read() == ()  # no file yet
-    path.write_text('{"f": [["mail", "M", 18, 2], ["jira", "J", -1, 3]]}', encoding="utf-8")
-    assert counts.read() == (Count("mail", "M", 18, 2), Count("jira", "J", -1, 3))
-    path.write_text('{"f": [["mail", "M", 3, 0]]}', encoding="utf-8")
-    assert counts.read() == (Count("mail", "M", 3, 0),)
+def test_the_rows_are_written_a_row_to_a_line_and_read_back() -> None:
+    rows = (Count("email/inbox", "✉", 13, 2), Count("tasks/today", "todo", -1, 3))
+    text = encode(rows)
+    assert text == (
+        '{\n  "f": [\n    ["email/inbox", "✉", 13, 2],\n    ["tasks/today", "todo", -1, 3]\n'
+        "  ]\n}\n"
+    )
+    assert decode(text.encode()) == rows
+    assert encode(()) == '{\n  "f": [\n  ]\n}\n'
+    assert decode(encode(()).encode()) == ()
+    assert decode(b"") == ()  # no file, or an empty one
 
 
 @pytest.mark.parametrize(
     "bad",
     [
-        '{"f": [["mail", "M", "lots", 2]]}',
-        '{"f": [["mail", "M", -2, 2]]}',
-        '{"f": [["mail", "M", 1, 4]]}',
-        "{}",
+        b'{"f": [["mail", "M", "lots", 2]]}',
+        b'{"f": [["mail", "M", -2, 2]]}',
+        b'{"f": [["mail", "M", 1, 4]]}',
+        b"{}",
     ],
 )
-def test_a_bad_file_is_refused_once_and_shows_no_stale_counts(tmp_path: Path, bad: str) -> None:
-    path = tmp_path / "status.json"
-    path.write_text('{"f": [["mail", "M", 18, 2]]}', encoding="utf-8")
-    counts = CountsFile(path)
-    assert counts.read() == (Count("mail", "M", 18, 2),)
-    path.write_text(bad, encoding="utf-8")
+def test_a_bad_file_is_refused(bad: bytes) -> None:
     with pytest.raises(msgspec.ValidationError):
-        counts.read()
-    assert counts.read() == ()  # unchanged since: not reported again, and no old counts
+        decode(bad)

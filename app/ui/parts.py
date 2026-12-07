@@ -36,25 +36,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from app.core.commands import Preview
-from app.core.model import (
-    AGENT,
-    FOCUS_SLOTS,
-    CommandWords,
-    FromQuick,
-    Idle,
-    LeftOff,
-    Message,
-    ParkedTask,
-    Queued,
-    Task,
-    Waiting,
-    parked_note,
-    shown,
-    size_text,
-    step_line,
-    working,
-)
+from app.core import cards, inbox
+from app.core.cards import Marker, Row
+from app.core.prompt import PromptView
 from app.ui import icons, theme
 from app.ui.theme import font, label, restyle, styled
 
@@ -127,22 +111,15 @@ class ActiveCard(QFrame):
         self.setGraphicsEffect(self.glow)
         self.setFixedHeight(76)
 
-    def show_active(self, active: Task | FromQuick | Idle) -> None:
-        match working(active):
-            case Task() as task:
-                self.title.show_text(shown(task))
-                self.step.show_text(step_line(task))
-                self.star.setVisible(task.starred)
-                self._mode("active", working=True)
-            case Idle():
-                self._mode("idle", working=False)
-
-    def _mode(self, role: str, *, working: bool) -> None:
-        restyle(self, "role", role)
-        self.top.setVisible(working)
-        self.title.setVisible(working)
-        self.empty.setVisible(not working)
-        self.glow.setEnabled(working)
+    def show_active(self, view: cards.ActiveCard) -> None:
+        self.title.show_text(view.title)
+        self.step.show_text(view.step)
+        self.star.setVisible(view.starred)
+        restyle(self, "role", "active" if view.working else "idle")
+        self.top.setVisible(view.working)
+        self.title.setVisible(view.working)
+        self.empty.setVisible(not view.working)
+        self.glow.setEnabled(view.working)
 
 
 class FocusCard(QFrame):
@@ -162,36 +139,47 @@ class FocusCard(QFrame):
         self.slots = label("", "dim", 11)
         top.addWidget(self.slots)
         layout.addLayout(top)
-        self.rows: list[tuple[QWidget, Elided]] = []
-        for number in range(1, FOCUS_SLOTS + 1):
-            row = QWidget()
-            line = QHBoxLayout(row)
-            line.setContentsMargins(0, 0, 0, 0)
-            line.setSpacing(8)
-            title = Elided("title", 14)
-            line.addWidget(label(str(number), "number", 12))
-            line.addWidget(title, stretch=1)
-            layout.addWidget(row)
-            self.rows.append((row, title))
+        self.focus_layout = layout
+        self.rows: list[tuple[QWidget, QLabel, Elided]] = []
 
-    def show_focus(self, focus: tuple[str, ...]) -> None:
-        self.setVisible(bool(focus))
-        self.slots.setText(f"{len(focus)} of {FOCUS_SLOTS}")
-        for (row, title), text in zip(self.rows, (*focus, *[""] * FOCUS_SLOTS), strict=False):
-            row.setVisible(bool(text))
-            title.show_text(text)
+    def show_focus(self, view: cards.FocusCard) -> None:
+        """Rows are made as they're first needed, and hidden while unused."""
+        self.setVisible(bool(view.rows))
+        self.slots.setText(view.count)
+        while len(self.rows) < len(view.rows):
+            self.rows.append(self._row())
+        for index, (row, number, title) in enumerate(self.rows):
+            shown = index < len(view.rows)
+            row.setVisible(shown)
+            if shown:
+                number.setText(view.rows[index].number)
+                title.show_text(view.rows[index].title)
+
+    def _row(self) -> tuple[QWidget, QLabel, Elided]:
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 0, 0, 0)
+        line.setSpacing(8)
+        number = label("", "number", 12)
+        title = Elided("title", 14)
+        line.addWidget(number)
+        line.addWidget(title, stretch=1)
+        self.focus_layout.addWidget(row)
+        return row, number, title
 
 
 class ListCard(QFrame):
     """A titled list that shows as many rows as fit in the height its column gives it, then
     "+N more". The queue and Quick are both one."""
 
-    def __init__(self, name: str, corner: str, empty: str, more: str) -> None:
+    def __init__(
+        self, name: str, corner: str, empty: str, more: str, build: Callable[[Row], QWidget]
+    ) -> None:
         super().__init__()
         styled(self, "card")
         # Its height comes from the column, never from its rows, so filling it can't resize it.
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Ignored)
-        self.name, self.empty, self.more = name, empty, more
+        self.empty, self.more, self.build = empty, more, build
         self.list_layout = QVBoxLayout(self)
         self.list_layout.setContentsMargins(18, 14, 18, 16)
         self.list_layout.setSpacing(8)
@@ -205,13 +193,12 @@ class ListCard(QFrame):
         self.list_layout.addWidget(self.top)
         self.list_layout.addStretch()  # rows go above this, so the card fills its column
         self.rows: list[QWidget] = []
-        self.count = 0
-        self.row_at: Callable[[int], QWidget] = lambda _: QWidget()
+        self.listed: tuple[Row, ...] = ()
 
-    def show_rows(self, count: int, row_at: Callable[[int], QWidget]) -> None:
-        """`row_at(i)` builds row i (from 0), only for the rows that fit."""
-        self.count, self.row_at = count, row_at
-        self.header.setText(f"{self.name} {count}".upper())
+    def show_rows(self, view: cards.ListCard) -> None:
+        """Widgets are built only for the rows that fit."""
+        self.listed = view.rows
+        self.header.setText(view.header)
         self._fill()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
@@ -224,8 +211,8 @@ class ListCard(QFrame):
             row.hide()
             row.deleteLater()
         self.rows = self._rows_that_fit()
-        hidden = self.count - len(self.rows)
-        if not self.count:
+        hidden = len(self.listed) - len(self.rows)
+        if not self.listed:
             self.rows.append(label(self.empty, "dim"))
         if hidden:
             self.rows.append(label(f"+{hidden} more · {self.more}", "dim", 12))
@@ -239,10 +226,10 @@ class ListCard(QFrame):
         room = self.height() - margins.top() - margins.bottom() - self.top.sizeHint().height()
         more = label("+", "dim", 12).sizeHint().height() + spacing
         rows: list[QWidget] = []
-        for index in range(self.count):
-            row = self.row_at(index)
+        for index, listed in enumerate(self.listed):
+            row = self.build(listed)
             needed = row.sizeHint().height() + spacing
-            last = index == self.count - 1
+            last = index == len(self.listed) - 1
             if needed + (0 if last else more) > room:
                 row.deleteLater()
                 break
@@ -254,40 +241,33 @@ class ListCard(QFrame):
 def parked_card() -> ListCard:
     """Queue rows, parked first and new last."""
     corner = "parked on top · new at the bottom"
-    card = ListCard("Queue", corner, "nothing queued", "s <n> to start")
+    card = ListCard("Queue", corner, "nothing queued", "s <n> to start", _row)
     card.setFixedWidth(340)
     return card
 
 
-def show_parked(card: ListCard, parked: tuple[ParkedTask, ...]) -> None:
-    card.show_rows(len(parked), lambda index: _row(index + 1, parked[index]))
-
-
 def quick_card() -> ListCard:
     """Small things to do while a build or an agent runs, smallest first, numbered q1, q2…"""
-    card = ListCard("Quick", "while you wait", "nothing quick · quick <what> ~5m", "done q<n>")
+    empty = "nothing quick · quick <what> ~5m"
+    card = ListCard("Quick", "while you wait", empty, "done q<n>", _quick_row)
     card.setFixedWidth(300)
     return card
 
 
-def show_quick(card: ListCard, quick: tuple[Task, ...]) -> None:
-    card.show_rows(len(quick), lambda index: _quick_row(index + 1, quick[index]))
-
-
-def _quick_row(number: int, task: Task) -> QWidget:
+def _quick_row(quick: Row) -> QWidget:
     row = QWidget()
     layout = QHBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(8)
     title = Elided("title", 14)
-    title.show_text(task.title)
-    layout.addWidget(label(f"q{number}", "number", 12))
+    title.show_text(quick.title)
+    layout.addWidget(label(quick.number, "number", 12))
     layout.addWidget(title, stretch=1)
-    layout.addWidget(label(size_text(task), "dim", 12))
+    layout.addWidget(label(quick.size, "dim", 12))
     return row
 
 
-def _row(number: int, parked: ParkedTask) -> QWidget:
+def _row(queued: Row) -> QWidget:
     row = QWidget()
     layout = QVBoxLayout(row)
     layout.setContentsMargins(0, 0, 0, 0)
@@ -295,41 +275,41 @@ def _row(number: int, parked: ParkedTask) -> QWidget:
     top = QHBoxLayout()
     top.setSpacing(8)
     marker = QLabel()
-    starred = parked.task.starred
-    marker.setPixmap(
-        icons.pixmap(icons.STAR, theme.YELLOW, 12) if starred else _marker(parked.reason)
-    )
+    marker.setPixmap(_marker(queued.marker))
     title = Elided("title", 14)
-    title.show_text(shown(parked.task))
+    title.show_text(queued.title)
     top.addWidget(marker)
-    top.addWidget(label(str(number), "number", 12))
+    top.addWidget(label(queued.number, "number", 12))
     top.addWidget(title, stretch=1)
     layout.addLayout(top)
-    note = parked_note(parked)
-    if note:
+    if queued.note:
         sub = Elided("dim", 12)
         sub.setContentsMargins(36, 0, 0, 0)
-        sub.show_text(note)
+        sub.show_text(queued.note)
         layout.addWidget(sub)
     return row
 
 
-def _marker(reason: LeftOff | Waiting | Queued) -> QPixmap:
-    """Grey dot for new, white ring for left off, yellow ring for waiting."""
+def _marker(marker: Marker | None) -> QPixmap:
+    """A yellow star, a grey dot for new, a white ring for left off, a yellow ring for waiting."""
+    if marker == "star":
+        return icons.pixmap(icons.STAR, theme.YELLOW, 12)
     pixmap = icons.blank(12)
     painter = QPainter(pixmap)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    match reason:
-        case Queued():
+    match marker:
+        case "queued":
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(theme.DIM))
             painter.drawEllipse(1, 1, 10, 10)
-        case LeftOff():
+        case "left off":
             painter.setPen(QPen(QColor(theme.TEXT), 2))
             painter.drawEllipse(2, 2, 8, 8)
-        case Waiting():
+        case "waiting":
             painter.setPen(QPen(QColor(theme.YELLOW), 2))
             painter.drawEllipse(2, 2, 8, 8)
+        case None:
+            pass
     painter.end()
     return pixmap
 
@@ -418,15 +398,14 @@ class Prompt(QFrame):
             widget.setMinimumHeight(self.input.line)  # the labels: centred on the first line
             layout.addWidget(widget, stretch, Qt.AlignmentFlag.AlignTop)
 
-    def show_preview(self, preview: Preview) -> None:
+    def show_preview(self, view: PromptView) -> None:
         """The note never takes more than NOTE_WIDTH, so what's typed keeps its room."""
-        note = preview.note
+        note = view.note
         fitted = self.note.fontMetrics().elidedText(note, Qt.TextElideMode.ElideRight, NOTE_WIDTH)
         self.note.setText(fitted)
-        tone = "agent" if preview.to_agent else ""
-        restyle(self.mark, "tone", tone)
-        restyle(self.note, "tone", "error" if preview.trouble else tone)
-        _colour(self.input, preview.marks)
+        restyle(self.mark, "tone", view.mark_tone)
+        restyle(self.note, "tone", view.note_tone)
+        _colour(self.input, view.picked)
 
 
 def _colour(box: Box, marks: tuple[tuple[int, int], ...]) -> None:
@@ -498,22 +477,19 @@ class InboxCard(QFrame):
         layout.addLayout(keys)
         self.hide()
 
-    def show_inbox(self, inbox: tuple[Message, ...]) -> None:
-        """Answering is offered only to the agent, the one sender that lines can go to."""
-        self.setVisible(bool(inbox))
-        if not inbox:
+    def show_inbox(self, view: inbox.InboxCard | None) -> None:
+        self.setVisible(view is not None)
+        if view is None:
             return
-        top = inbox[0]
-        self.who.setText(f"● from {top.sender}".upper())
-        self.at.setText(top.at)
-        self.count.setText(f"1 of {len(inbox)}" if len(inbox) > 1 else "")
-        self.text.setText(top.text)
-        answerable = top.sender == AGENT
-        self.space.setVisible(answerable)
-        self.reply.setVisible(answerable)
+        self.who.setText(view.sender)
+        self.at.setText(view.at)
+        self.count.setText(view.count)
+        self.text.setText(view.text)
+        self.space.setVisible(view.reply)
+        self.reply.setVisible(view.reply)
 
 
-def hints(words: CommandWords) -> QWidget:
+def hints(first_words: str) -> QWidget:
     """`esc` close · `↵` run · the first word of each command."""
     row = QWidget()
     layout = QHBoxLayout(row)
@@ -523,15 +499,7 @@ def hints(words: CommandWords) -> QWidget:
         layout.addWidget(label(key, "kbd", 11))
         layout.addWidget(label(does, "dim", 12))
         layout.addSpacing(10)
-    first_words = Elided("dim", 12)
-    commands = (
-        words.park,
-        words.switch,
-        words.done,
-        words.wait,
-        words.focus,
-        words.quick,
-    )
-    first_words.show_text(" · ".join(command[0] for command in commands))
-    layout.addWidget(first_words, stretch=1)
+    words = Elided("dim", 12)
+    words.show_text(first_words)
+    layout.addWidget(words, stretch=1)
     return row

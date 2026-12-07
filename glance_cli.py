@@ -22,12 +22,25 @@ from typing import cast
 
 from app.config import default_config, load_settings
 from app.controller import Controller
-from app.core.listing import listing
-from app.core.skill import skill
+from app.core.cli import (
+    LEFT,
+    Exit,
+    RunLine,
+    ShowLists,
+    Tell,
+    listed,
+    misuse,
+    opened,
+    ran,
+    sender,
+    skill_shown,
+    tell,
+)
+from app.core.commands import Rejected
+from app.core.herdr import CommandLine
 from app.store import Store
 
 HOME = Path(__file__).resolve().parent  # where config.toml is
-MESSAGE_MOST = 300  # characters: a few lines in the overlay
 
 
 def main() -> int:
@@ -45,41 +58,37 @@ def run(argv: list[str], now: Callable[[], datetime]) -> int:
     line = " ".join(args.line)
     if config and not Path(config).is_file():  # not the defaults: they'd be the real lists
         parser.error(f"there's no config file at {config}")
-    if args.skill and line:
-        parser.error("--skill takes no line")
+    wrong = misuse(args.skill, line)
+    if wrong:
+        parser.error(wrong)
     settings = load_settings(Path(config) if config else default_config(HOME))
     if args.skill:
-        print(skill(settings.words))
-        return 0
+        return _print(skill_shown(settings.words))
     if args.sender:
-        return _tell(Store(settings.data_folder), args.sender, line, now())
-    controller = Controller(Store(settings.data_folder), settings.words, now, _NotSent())
-    opened = controller.open()
-    if opened.problem:
-        print(opened.problem, file=sys.stderr)
-        return 1
-    if not line.strip():
-        print(listing(opened.lists, now().date()))
-        return 0
-    view = controller.run(line)
-    if not view.accepted:
-        print(view.problem or view.message, file=sys.stderr)
-        return 1
-    print(view.message)
-    controller.write_history()
-    return 0
+        store = Store(settings.data_folder)
+        match tell(args.sender, line, now()):
+            case Tell(name=name, text=text):
+                store.tell(name, text)
+                return _print(LEFT)
+            case refused:
+                return _print(refused)
+    controller = Controller(Store(settings.data_folder), settings.words, now, CommandLine())
+    match opened(controller.open(), line):
+        case ShowLists(lists=lists):
+            return _print(listed(lists, now().date()))
+        case RunLine(line=typed):
+            view = controller.run(typed)
+            code = _print(ran(view))
+            if view.accepted:
+                controller.write_history()
+            return code
+        case problem:
+            return _print(problem)
 
 
-def _tell(store: Store, sender: str, line: str, at: datetime) -> int:
-    """One line, so it fits the overlay's message card."""
-    text = " ".join(line.split())
-    if not text or len(text) > MESSAGE_MOST:
-        too_long = f"is {MESSAGE_MOST} characters at most: put more in a file and give its path"
-        print(f"a message {too_long if text else 'needs some text'}", file=sys.stderr)
-        return 1
-    store.tell(sender, text, at)
-    print("left for the owner in glance")
-    return 0
+def _print(said: Exit) -> int:
+    print(said.text, file=sys.stderr if said.code else sys.stdout)
+    return said.code
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -104,20 +113,11 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _name(text: str) -> str:
-    """Who a message is from. Never blank: a blank one would run the message as a line."""
-    if not text.strip():
-        raise argparse.ArgumentTypeError("give your name, like chief")
-    return text.strip()
-
-
-class _NotSent:
-    """A line for an agent (spaces first) isn't sent from here: agents have their own ways."""
-
-    def check(self, name: str) -> str:
-        return f"lines for {name} aren't sent from the command line"
-
-    def send(self, name: str, text: str) -> str:
-        return self.check(name) if text else ""
+    match sender(text):
+        case Rejected(reason=reason):
+            raise argparse.ArgumentTypeError(reason)
+        case name:
+            return name
 
 
 def _now() -> datetime:

@@ -1,89 +1,14 @@
-"""Glance's settings, read once from the `[glance]` table of the TOML config file. config.toml
-lists every key, commented out, with its default.
-
-The counts the HUD shows come from where the collector writes them: `[updater].output_path`.
-
-Every key has a default, and a missing file means all defaults. msgspec does the checking: any
-bad or unknown value under `[glance]` raises `msgspec.ValidationError` naming the key. The other
-tables in the file belong to the collector (`update_status.py`).
-"""
+"""Reads the config file and the environment. What the settings mean is `app.core.settings`'s."""
 
 from __future__ import annotations
 
 import os
-import tomllib
-from dataclasses import dataclass
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Literal
 
-import msgspec
+from app.core.settings import Settings, data_folder, default_data_folder, parse, settings
 
-from app.core.model import CommandWords, HudSettings
-
-DEFAULT_WORDS = CommandWords()
-Word = Annotated[str, msgspec.Meta(pattern=r"^\S+\Z")]
-Words = Annotated[tuple[Word, ...], msgspec.Meta(min_length=1)]
-
-
-class _Commands(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    new: Words = DEFAULT_WORDS.new
-    park: Words = DEFAULT_WORDS.park
-    wait: Words = DEFAULT_WORDS.wait
-    switch: Words = DEFAULT_WORDS.switch
-    done: Words = DEFAULT_WORDS.done
-    focus: Words = DEFAULT_WORDS.focus
-    unfocus: Words = DEFAULT_WORDS.unfocus
-    quick: Words = DEFAULT_WORDS.quick
-    step: Words = DEFAULT_WORDS.step
-    skip: Words = DEFAULT_WORDS.skip
-    finish: Words = DEFAULT_WORDS.finish
-    unblock: Words = DEFAULT_WORDS.unblock
-    remove: Words = DEFAULT_WORDS.remove
-    star: Words = DEFAULT_WORDS.star
-    unstar: Words = DEFAULT_WORDS.unstar
-
-    def groups(self) -> dict[str, tuple[str, ...]]:
-        """Each command's words, lower-cased."""
-        named: dict[str, tuple[str, ...]] = msgspec.structs.asdict(self)
-        return {command: tuple(word.lower() for word in words) for command, words in named.items()}
-
-    def __post_init__(self) -> None:
-        """msgspec reports a ValueError raised here as a ValidationError, like any other."""
-        owner: dict[str, str] = {}
-        for command, words in self.groups().items():
-            for word in words:
-                first = owner.setdefault(word, command)
-                if first != command:
-                    raise ValueError(f"'{word}' is used by both {first} and {command}")
-
-
-class _Hud(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    labels: Literal["icons", "text"] = "icons"
-
-
-class _Glance(msgspec.Struct, frozen=True, forbid_unknown_fields=True):
-    data_folder: str = ""
-    commands: _Commands = msgspec.field(default_factory=_Commands)
-    hud: _Hud = msgspec.field(default_factory=_Hud)
-
-
-class Updater(msgspec.Struct, frozen=True):
-    """The collector's table: where it writes the counts, relative to the config file."""
-
-    output_path: str = "data/status.local.json"
-
-
-class _File(msgspec.Struct, frozen=True):
-    glance: _Glance = msgspec.field(default_factory=_Glance)
-    updater: Updater = msgspec.field(default_factory=Updater)
-
-
-@dataclass(frozen=True)
-class Settings:
-    data_folder: Path
-    words: CommandWords
-    hud: HudSettings
-    counts_file: Path
+type Table = Mapping[str, object]  # a TOML table, before the provider it's for checks it
 
 
 def default_config(home: Path) -> Path:
@@ -94,20 +19,12 @@ def default_config(home: Path) -> Path:
 
 
 def load_settings(path: Path) -> Settings:
+    """A missing file means all defaults."""
     text = path.read_text(encoding="utf-8-sig") if path.exists() else ""
-    file = msgspec.convert(tomllib.loads(text), _File)
-    glance = file.glance
-    return Settings(
-        data_folder=_data_folder(glance.data_folder, path.parent),
-        words=CommandWords(**glance.commands.groups()),
-        hud=HudSettings(**msgspec.structs.asdict(glance.hud)),
-        counts_file=path.parent / file.updater.output_path,
-    )
-
-
-def _data_folder(value: str, config_folder: Path) -> Path:
-    """Empty means %LOCALAPPDATA%\\glance. A relative path is relative to the config file."""
-    if not value:
-        return Path(os.environ["LOCALAPPDATA"]) / "glance"
-    folder = Path(value).expanduser()
-    return folder if folder.is_absolute() else config_folder / folder
+    file = parse(text)
+    written = file.glance.data_folder
+    if written:
+        folder = data_folder(Path(written).expanduser(), path.parent)
+    else:  # read only here, so a missing variable matters only when it's needed
+        folder = default_data_folder(Path(os.environ["LOCALAPPDATA"]))
+    return settings(file, path.parent, folder)

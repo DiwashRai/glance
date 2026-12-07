@@ -1,11 +1,15 @@
+from datetime import date, time
+
 import pytest
 
 from app.core.model import (
+    Block,
     FromQuick,
     Idle,
     LeftOff,
     Lists,
     ParkedTask,
+    Plan,
     Problem,
     Queued,
     Step,
@@ -63,6 +67,15 @@ LISTS = Lists(
         Task("reply to Sam"),
     ),
 )
+PLANNED = Lists(
+    plan=Plan(
+        date(2026, 10, 18),
+        (
+            Block(time(14), time(15, 30), "deep work"),
+            Block(time(17, 30), time(18, 30), "run", must=True),
+        ),
+    )
+)
 ODD = f"a{chr(0x2028)}b{chr(0x0C)}c"  # characters str.splitlines() would split on
 
 
@@ -92,6 +105,11 @@ ODD = f"a{chr(0x2028)}b{chr(0x0C)}c"  # characters str.splitlines() would split 
                     ParkedTask(Task("b *", 60, starred=True), LeftOff()),
                 )
             ),
+        ),
+        (
+            "# Active\n\n# Focus\n\n# Parked\n\n# Quick\n\n"
+            "# Today 2026-10-18\n- 14:00-15:30 deep work\n- 17:30-18:30 run !\n",
+            PLANNED,
         ),
         (  # only tasks have stars: a goal or a block may end in one, and "a*" isn't one
             "# Active\n- a*\n\n# Focus\n- b *\n\n# Parked\n\n# Quick\n",
@@ -123,6 +141,8 @@ def test_round_trips_exactly(text: str, lists: Lists) -> None:
             Lists(parked=(ParkedTask(Task("a", steps=(Step("s", "done"),)), Waiting("CI")),)),
         ),
         ("# Parked\n- a * *\n", Lists(parked=(ParkedTask(Task("a", starred=True), LeftOff()),))),
+        # a plan in any order, with any spaces or tabs
+        ("# Today 2026-10-18\n- 17:30-18:30  \trun !\n- 14:00-15:30\tdeep work\n", PLANNED),
     ],
 )
 def test_reads_hand_edits_leniently(text: str, lists: Lists) -> None:
@@ -158,6 +178,13 @@ def test_reads_hand_edits_leniently(text: str, lists: Lists) -> None:
         ("# Focus\n- a\n  left off: x\n", 3, "a focus can't have a note"),
         ("# Parked\n- *\n", 2, "a task needs a title"),
         ("# Parked\n- ~5m *\n", 2, "a task needs a title"),
+        ("# Today\n", 1, "the date goes after Today, like '# Today 2026-10-18'"),
+        ("# Today 2026-02-30\n", 1, "2026-02-30 isn't a real date"),
+        ("# Today 2026-10-18\n# Today 2026-10-18\n", 2, "'# Today' appears twice"),
+        ("# Today 2026-10-18\n- 14:00 1h deep work\n", 2, "a block starts with its times"),
+        # by hand, an overlap is a mistake: it isn't cut back like a typed block
+        ("# Today 2026-10-18\n- 14:00-15:00 a\n- 14:30-16:00 b\n", 3, "that overlaps 14:00-15:00"),
+        ("# Today 2026-10-18\n- 14:00-15:00 a\n  left off: x\n", 3, "a block can't have a note"),
     ],
 )
 def test_refuses_what_it_cant_read_with_the_line(text: str, line: int, message: str) -> None:

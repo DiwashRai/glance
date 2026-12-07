@@ -1,17 +1,16 @@
-"""The taskbars, for the HUD: which are showing and where, keeping a window above them, and the
-taskbar's theme. Rectangles are in real pixels.
+"""The taskbars, for the HUD: where each is as Windows reports it, keeping a window above them,
+and the taskbar's theme. Rectangles are in real pixels. What they mean is `app.core.taskbar`'s.
 
 Findings from the spike: `Shell_TrayWnd` is the main taskbar and its `TrayNotifyWnd` child is the
-tray (icons and clock). Each other monitor's taskbar is a `Shell_SecondaryTrayWnd` with no tray:
-Windows 11 draws just a clock at its right end, which isn't a window, so its room is set aside by
-the taskbar's height (CLOCK_SHARE).
+tray (icons and clock). Each other monitor's taskbar is a `Shell_SecondaryTrayWnd` with no tray.
 """
 
 from __future__ import annotations
 
 import ctypes
 from ctypes import wintypes
-from dataclasses import dataclass
+
+from app.core.taskbar import Found, Rect
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 _advapi32 = ctypes.WinDLL("advapi32")
@@ -56,62 +55,38 @@ RRF_RT_REG_DWORD = 0x00000010
 THEME_KEY = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 MONITOR_DEFAULTTONEAREST = 2
 GWL_EXSTYLE, WS_EX_TOPMOST = -20, 0x8
-# Another monitor's clock, two lines of time and date, starts 1.5 taskbar heights from its right
-# edge (measured on Windows 11 at 100%); this leaves a little more
-CLOCK_SHARE = 1.8
 
 
-@dataclass(frozen=True)
-class Tray:
-    """A taskbar, and where the HUD goes on it: just left of `left`, centred in its height."""
-
-    left: int
-    top: int
-    height: int
-    main: bool  # the one with the tray
-    showing: bool  # on screen and on top: see _showing
-
-
-def find_taskbars() -> tuple[Tray, ...]:
-    """Every taskbar along the bottom or top of a monitor, the main one first, then the others
-    from left to right: one hiding doesn't move the others, so each keeps its HUD. None while
-    Explorer is restarting."""
+def find_taskbars() -> tuple[Found, ...]:
+    """Every taskbar window, the main one first. None while Explorer is restarting."""
     main = _user32.FindWindowW("Shell_TrayWnd", None)
     tray = _user32.FindWindowExW(main, None, "TrayNotifyWnd", None)
     icons = wintypes.RECT()
     if not (tray and _user32.GetWindowRect(tray, icons)):
         return ()
-    found = [(main, _rect(main), icons.left)]
+    found: list[tuple[int, wintypes.RECT, int | None]] = [(main, _rect(main), icons.left)]
     other = _user32.FindWindowExW(None, None, "Shell_SecondaryTrayWnd", None)
     while other:
-        bar = _rect(other)
-        found.append((other, bar, bar.right - round((bar.bottom - bar.top) * CLOCK_SHARE)))
+        found.append((other, _rect(other), None))
         other = _user32.FindWindowExW(None, other, "Shell_SecondaryTrayWnd", None)
-    trays = [
-        Tray(
-            left=left,
-            top=bar.top,
-            height=bar.bottom - bar.top,
-            main=window == main,
-            showing=_showing(window, bar),
-        )
-        for window, bar, left in found
-        if bar.right - bar.left > bar.bottom - bar.top  # not up the side, nor empty
-    ]
-    return tuple(sorted(trays, key=lambda each: (not each.main, each.left, each.top)))
+    return tuple(
+        Found(_core(bar), _monitor(window), _topmost(window), left) for window, bar, left in found
+    )
 
 
-def _showing(window: int, bar: wintypes.RECT) -> bool:
-    """All of it on its monitor (not slid away: auto-hide) and on top. Explorer takes a taskbar
-    off the top while a full-screen window (a video, a game) covers its monitor, whichever window
-    is in front; the HUD goes with it."""
+def _monitor(window: int) -> Rect:
     info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
     monitor = _user32.MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)
     _user32.GetMonitorInfoW(monitor, ctypes.byref(info))
-    screen = info.rcMonitor
-    on_screen = screen.left <= bar.left and bar.right <= screen.right
-    on_screen = on_screen and screen.top <= bar.top and bar.bottom <= screen.bottom
-    return on_screen and bool(_user32.GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TOPMOST)
+    return _core(info.rcMonitor)
+
+
+def _topmost(window: int) -> bool:
+    return bool(_user32.GetWindowLongW(window, GWL_EXSTYLE) & WS_EX_TOPMOST)
+
+
+def _core(rect: wintypes.RECT) -> Rect:
+    return Rect(rect.left, rect.top, rect.right, rect.bottom)
 
 
 class _MonitorInfo(ctypes.Structure):

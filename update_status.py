@@ -3,7 +3,6 @@ to `[updater].output_path`. An entry whose provider fails is written as -1, so t
 show."""
 
 import argparse
-import json
 import logging
 import os
 import sys
@@ -15,19 +14,15 @@ from pathlib import Path
 
 import msgspec
 
-from app.config import Updater, default_config
+from app.config import Table, default_config
+from app.core.collector import Kind, NonEmpty, Thresholds, asked, counted, failed
+from app.core.counts import Count, encode
+from app.core.settings import Updater
 from app.providers import COUNTS
-from app.types import CountsRow, NonEmpty, Table
 
 LOG_DIR = Path("logs")
 
 logger = logging.getLogger("update_status")
-
-
-class Thresholds(msgspec.Struct, frozen=True):
-    low: int
-    medium: int
-    high: int
 
 
 class Entry(msgspec.Struct, frozen=True):
@@ -44,10 +39,6 @@ class Collector(msgspec.Struct, frozen=True):
     updater: Updater = msgspec.field(default_factory=Updater)
     providers: dict[str, Table] = {}
     entries: tuple[Entry, ...] = ()
-
-
-class _Kind(msgspec.Struct):
-    kind: NonEmpty  # which provider a [providers.<name>] table is for
 
 
 @dataclass(frozen=True)
@@ -94,34 +85,23 @@ def _rotating(name: str) -> RotatingFileHandler:
     return RotatingFileHandler(LOG_DIR / name, maxBytes=1_000_000, backupCount=1, encoding="utf-8")
 
 
-def get_severity(count: int, thresholds: Thresholds) -> int:
-    if count < thresholds.low:
-        return 0
-    if count < thresholds.medium:
-        return 1
-    if count < thresholds.high:
-        return 2
-    return 3
-
-
-def build_status_rows(config: Collector) -> list[CountsRow]:
-    rows: list[CountsRow] = []
+def build_status_rows(config: Collector) -> list[Count]:
+    rows: list[Count] = []
     for entry in config.entries:
         provider_start = time.perf_counter()
         logger.info("Starting provider '%s' for '%s'", entry.provider, entry.label)
         try:
-            if not entry.requests:  # it would count 0, and look like nothing to do
-                raise ValueError(f"'{entry.label}' asks its provider nothing: add requests")
+            requests = asked(entry.label, entry.requests)
             provider = config.providers[entry.provider]
-            count = COUNTS[msgspec.convert(provider, _Kind).kind]
-            total = count(provider, entry.requests)
+            count = COUNTS[msgspec.convert(provider, Kind).kind]
+            total = count(provider, requests)
             logger.info(
                 "Finished provider '%s' for '%s' in %.3fs",
                 entry.provider,
                 entry.label,
                 time.perf_counter() - provider_start,
             )
-            rows.append((entry.label, entry.icon, total, get_severity(total, entry.thresholds)))
+            rows.append(counted(entry.label, entry.icon, total, entry.thresholds))
         except Exception as exc:
             logger.exception(
                 "Failed to update '%s' from provider '%s': %s",
@@ -135,15 +115,9 @@ def build_status_rows(config: Collector) -> list[CountsRow]:
                 entry.label,
                 time.perf_counter() - provider_start,
             )
-            rows.append((entry.label, entry.icon, -1, 3))
+            rows.append(failed(entry.label, entry.icon))
 
     return rows
-
-
-def counts_json(rows: list[CountsRow]) -> str:
-    """`{"f": [...]}`, a row to a line."""
-    body = ",\n".join(f"    {json.dumps(row, ensure_ascii=False)}" for row in rows)
-    return '{\n  "f": [\n' + (f"{body}\n" if body else "") + "  ]\n}\n"
 
 
 def publish_status_output(content: str, output_path: Path):
@@ -169,7 +143,7 @@ def main():
     logger.info("Starting update_status run")
     args = parse_args()
     config = load_config(args.config)
-    content = counts_json(build_status_rows(config))
+    content = encode(build_status_rows(config))
 
     if args.dry_run:
         print(content, end="")
