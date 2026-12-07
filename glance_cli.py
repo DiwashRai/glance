@@ -22,11 +22,22 @@ from typing import cast
 
 from app.config import default_config, load_settings
 from app.controller import Controller
+from app.core.cli import (
+    LEFT,
+    Exit,
+    RunLine,
+    ShowLists,
+    Tell,
+    listed,
+    misuse,
+    opened,
+    ran,
+    sender,
+    skill_shown,
+    tell,
+)
 from app.core.commands import Rejected
 from app.core.herdr import CommandLine
-from app.core.inbox import file_name, message_text
-from app.core.listing import listing
-from app.core.skill import skill
 from app.store import Store
 
 HOME = Path(__file__).resolve().parent  # where config.toml is
@@ -47,40 +58,37 @@ def run(argv: list[str], now: Callable[[], datetime]) -> int:
     line = " ".join(args.line)
     if config and not Path(config).is_file():  # not the defaults: they'd be the real lists
         parser.error(f"there's no config file at {config}")
-    if args.skill and line:
-        parser.error("--skill takes no line")
+    wrong = misuse(args.skill, line)
+    if wrong:
+        parser.error(wrong)
     settings = load_settings(Path(config) if config else default_config(HOME))
     if args.skill:
-        print(skill(settings.words))
-        return 0
+        return _print(skill_shown(settings.words))
     if args.sender:
-        return _tell(Store(settings.data_folder), args.sender, line, now())
+        store = Store(settings.data_folder)
+        match tell(args.sender, line, now()):
+            case Tell(name=name, text=text):
+                store.tell(name, text)
+                return _print(LEFT)
+            case refused:
+                return _print(refused)
     controller = Controller(Store(settings.data_folder), settings.words, now, CommandLine())
-    opened = controller.open()
-    if opened.problem:
-        print(opened.problem, file=sys.stderr)
-        return 1
-    if not line.strip():
-        print(listing(opened.lists, now().date()))
-        return 0
-    view = controller.run(line)
-    if not view.accepted:
-        print(view.problem or view.message, file=sys.stderr)
-        return 1
-    print(view.message)
-    controller.write_history()
-    return 0
+    match opened(controller.open(), line):
+        case ShowLists(lists=lists):
+            return _print(listed(lists, now().date()))
+        case RunLine(line=typed):
+            view = controller.run(typed)
+            code = _print(ran(view))
+            if view.accepted:
+                controller.write_history()
+            return code
+        case problem:
+            return _print(problem)
 
 
-def _tell(store: Store, sender: str, line: str, at: datetime) -> int:
-    match message_text(line):
-        case Rejected(reason=reason):
-            print(reason, file=sys.stderr)
-            return 1
-        case text:
-            store.tell(file_name(sender, at), text)
-            print("left for the owner in glance")
-            return 0
+def _print(said: Exit) -> int:
+    print(said.text, file=sys.stderr if said.code else sys.stdout)
+    return said.code
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -105,10 +113,11 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _name(text: str) -> str:
-    """Who a message is from. Never blank: a blank one would run the message as a line."""
-    if not text.strip():
-        raise argparse.ArgumentTypeError("give your name, like chief")
-    return text.strip()
+    match sender(text):
+        case Rejected(reason=reason):
+            raise argparse.ArgumentTypeError(reason)
+        case name:
+            return name
 
 
 def _now() -> datetime:
