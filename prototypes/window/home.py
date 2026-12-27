@@ -57,9 +57,25 @@ class Home(Surface):
         if task.note and not task.current():
             c.text(TEXT, 64, f"Left off at: {task.note}", theme.soft, BODY, room=room)
             y = 78
+        if task.steps:
+            self.draw_bar(c, task, TEXT, y + 5)
+            y += 14
         return self.draw_steps(c, task, y, MOST_STEPS) + 12
 
     # Steps
+
+    def bar_width(self, task: Task) -> float:
+        """Up to eight steps get full-length pieces. More share the same room."""
+        count = len(task.steps)
+        return count * max(5.0, min(17.0, 8 * 17 / count)) - 3 if count else 0
+
+    def draw_bar(self, c: Canvas, task: Task, x: float, middle: float) -> None:
+        """A piece for each step, lit once it's done. Blue is the one I'm on now."""
+        current = task.current() if task is self.session.desk.active else None
+        each = (self.bar_width(task) + 3) / len(task.steps)
+        for i, step in enumerate(task.steps):
+            shade = c.theme.now if step is current else c.theme.soft if step.done else c.theme.chip
+            c.box(QRectF(x + i * each, middle - 2, each - 3, 4), shade, 1.5)
 
     def step_lines(self, task: Task) -> list[tuple[int, str]]:
         """Each step's place, and the words of one still being typed, whose place is -1."""
@@ -211,14 +227,16 @@ class Home(Surface):
         shade = theme.soft if task.waits_on else theme.ink
         x = c.text(TEXT, middle, task.title, shade, BODY, MEDIUM, room=(right - TEXT) * 0.7) + 14
         step, open_steps = task.current(), partial(session.break_down, task)
-        count = f"{sum(s.done for s in task.steps)} of {len(task.steps)}" if task.steps else ""
-        count = count or ("add steps" if over else "")
-        if count:
-            wide = metrics(SMALL).horizontalAdvance(count)
+        count = "" if task.steps or not over else "add steps"
+        if task.steps or count:
+            wide = self.bar_width(task) or metrics(SMALL).horizontalAdvance(count)
             spot = QRectF(x - 7, middle - 11, wide + 14, 22)
             on = self.hit(spot, open_steps)
-            c.box(spot, theme.chosen if on else None, 4, theme.rim)
-            x = c.text(x, middle, count, theme.ink if on else theme.soft, SMALL) + 16
+            c.box(spot, theme.chosen if on else None, 4, theme.rim if count or on else None)
+            if task.steps:
+                self.draw_bar(c, task, x, middle)
+            c.text(x, middle, count, theme.ink if on else theme.soft, SMALL)
+            x += wide + 14
         words = f"waiting on {task.waits_on}" if task.waits_on else task.note
         if not words and step and task.share():
             words = step.title
