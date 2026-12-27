@@ -16,6 +16,8 @@ TIGHT = 26  # a queue row when they don't all fit at full height
 LINE = 17  # a wrapped line in the week
 PAD = 8
 WEEKEND = 0.6  # a weekend day's width, next to a working day's
+STEP = 24  # a step's line
+MOST_STEPS = 6  # the active task's steps drawn at once
 MOST = 4  # deadlines drawn in one day
 
 
@@ -47,28 +49,73 @@ class Home(Surface):
             words = "switch 1 starts the first in the queue" if desk.queue else ""
             c.text(TEXT, 64, words, theme.faint, BODY)
             return 92
-        lines = [36.0]
-        step = task.current()
-        lines += [66.0] if step else []
-        lines += [lines[-1] + (24 if step else 28)] if task.note else []
-        if self.lit(task):
-            c.box(QRectF(INSET - 10, 14, left - INSET - 4, lines[-1] + 2), theme.chosen)
+        if self.lit(task) and not self.session.breaking():
+            c.box(QRectF(INSET - 10, 16, left - INSET - 4, 40), theme.chosen)
         c.dot(INSET + 5, 36, 4, theme.now)
         c.text(TEXT, 36, task.title, theme.ink, NOW, SEMI, room=room)
-        if step:
-            x = float(TEXT)
-            for each in task.steps:
-                c.box(QRectF(x, 64, 14, 4), theme.now if each.done else theme.chip, 2)
-                x += 17
-            x = c.text(x + 7, 66, step.title, theme.text, BODY, room=TEXT + room - x)
-            after = task.steps[task.steps.index(step) + 1 :]
-            follows = next((s for s in after if not s.done), None)
-            if follows and TEXT + room - x > 80:
-                words = f"then {follows.title[0].lower()}{follows.title[1:]}"
-                c.text(x + 12, 66, words, theme.faint, BODY, room=TEXT + room - x - 12)
-        if task.note:
-            c.text(TEXT, lines[-1], f"Left off at: {task.note}", theme.soft, BODY, room=room)
-        return lines[-1] + 28
+        y = 56.0
+        if task.note and not task.current():
+            c.text(TEXT, 64, f"Left off at: {task.note}", theme.soft, BODY, room=room)
+            y = 78
+        return self.draw_steps(c, task, y, MOST_STEPS) + 12
+
+    # Steps
+
+    def step_lines(self, task: Task) -> list[tuple[int, str]]:
+        """Each step's place, and the words of one still being typed, whose place is -1."""
+        made, lines = self.session.reading, [(i, "") for i in range(len(task.steps))]
+        if made and made.step and made.target is task:
+            lines.insert(made.step_at, (-1, made.step))
+        return lines
+
+    def unfolded(self, task: Task) -> bool:
+        """A queued task is one line, until I'm adding to its steps."""
+        made = self.session.reading
+        adding = bool(made and made.step and made.target is task)
+        return adding or self.session.breaking() is task
+
+    def draw_steps(self, c: Canvas, task: Task, y: float, most: int) -> float:
+        """The steps, one a line. If they don't all fit, the ones around the one that matters."""
+        theme, session = c.theme, self.session
+        lines, current = self.step_lines(task), task.current()
+        breaking = session.breaking() is task
+        spots = [i for i, _ in lines]
+        now = task.steps.index(current) if current else -1
+        focus = -1 if -1 in spots else session.step if breaking and session.step >= 0 else now
+        middle = spots.index(focus) if focus in spots else len(lines) - 1
+        if breaking and session.step < 0:
+            middle = len(lines) - 1  # new ones go at the end, so show the end
+        first = max(0, min(middle - 1, len(lines) - most))
+        shown = lines[first : first + most]
+        for at, words in shown:
+            mark, area = y + STEP / 2, QRectF(TEXT - 6, y, self.width() - TEXT - INSET + 16, STEP)
+            if at < 0:
+                c.box(area, theme.hover)
+                c.ring(TEXT + 7, mark, 0, theme.edge)
+                c.text(TEXT + 24, mark, words, theme.soft, BODY, room=area.width() - 40)
+                y += STEP
+                continue
+            step, picked = task.steps[at], breaking and at == session.step
+            over = self.hit(area, partial(session.break_down, task, at))
+            if picked or over:
+                c.box(area, theme.chosen if picked else theme.hover)
+            self.hit(QRectF(TEXT - 6, y, 26, STEP), partial(session.tick_step, task, at))
+            here = step is current and task is session.desk.active
+            if step.done:
+                c.tick(TEXT + 7, mark, theme.chip, theme.soft)
+            else:
+                c.ring(TEXT + 7, mark, 0, theme.now if here else theme.edge)
+            shade = theme.faint if step.done else theme.ink if here else theme.soft
+            x = c.text(TEXT + 24, mark, step.title, shade, BODY, room=area.width() - 40) + 14
+            free = self.width() - INSET - x
+            if here and task.note and free > 60:
+                c.text(x, mark, f"left off at: {task.note}", theme.faint, BODY, room=free)
+            y += STEP
+        hidden = outside(first, len(lines) - first - len(shown))
+        if hidden:
+            c.text(TEXT + 24, y + STEP / 2 - 2, hidden, theme.faint, SMALL)
+            y += STEP
+        return y
 
     def draw_meetings(self, c: Canvas) -> float:
         """The next meeting, and that there is none is worth knowing too. Returns its left edge."""
@@ -115,9 +162,13 @@ class Home(Surface):
             words = "Empty. Whatever you type goes here."
             c.text(INSET, y + ROW / 2, words, theme.soft, BODY)
             return
+        wide = next((task for task in queue if self.unfolded(task)), None)
+        most = max(2, min(MOST_STEPS + 2, int((bottom - y - 3 * TIGHT) // STEP) - 1))
+        count = len(self.step_lines(wide)) if wide else 0
+        bottom -= STEP * (min(count, most) + (count > most)) + (6 if count else 0)
         row = ROW if y + ROW * (len(queue) + bool(ghost)) <= bottom else TIGHT
         fits = max(1, int((bottom - y) // row)) - bool(ghost)
-        focus = next((i for i, task in enumerate(queue) if self.lit(task)), None)
+        focus = next((i for i, task in enumerate(queue) if self.lit(task) or task is wide), None)
         over = len(queue) > fits
         fits -= over  # the last line says how many are out of sight
         if focus is not None:
@@ -128,15 +179,15 @@ class Home(Surface):
         for i, task in enumerate(queue[self.top : self.top + fits], self.top):
             self.draw_task(c, task, i + 1, y, row)
             y += row
+            if task is wide and count:
+                y = self.draw_steps(c, task, y, most) + 6
         if ghost:
             c.box(QRectF(INSET - 10, y + 1, self.width() - 2 * INSET + 20, row - 2), theme.hover)
             self.number(c, len(queue) + 1, y + row / 2)
             c.text(TEXT, y + row / 2, ghost, theme.soft, BODY, room=self.width() - TEXT - INSET)
             y += row
         if over:
-            after = len(queue) - self.top - fits
-            parts = (f"{self.top} above" if self.top else "", f"{after} more" if after else "")
-            words = ", ".join(filter(None, parts))
+            words = outside(self.top, len(queue) - self.top - fits)
             c.text(TEXT, y + row / 2 - 2, words, theme.faint, SMALL)
 
     def number(self, c: Canvas, number: int, middle: float) -> None:
@@ -146,8 +197,9 @@ class Home(Surface):
         theme, session, middle = c.theme, self.session, y + tall / 2
         area = QRectF(INSET - 10, y, self.width() - 2 * INSET + 20, tall)
         over = self.hit(area, partial(session.choose, task), session.enter)
-        if self.lit(task) or over:
-            c.box(area, theme.chosen if self.lit(task) else theme.hover)
+        lit = self.lit(task) and not session.breaking()
+        if lit or over:
+            c.box(area, theme.chosen if lit else theme.hover)
         self.number(c, number, middle)
         right = float(self.width() - INSET)
         due = session.desk.deadline_of(task)
@@ -158,7 +210,15 @@ class Home(Surface):
             right -= metrics(BODY).horizontalAdvance(words) + 20
         shade = theme.soft if task.waits_on else theme.ink
         x = c.text(TEXT, middle, task.title, shade, BODY, MEDIUM, room=(right - TEXT) * 0.7) + 14
-        step = task.current()
+        step, open_steps = task.current(), partial(session.break_down, task)
+        count = f"{sum(s.done for s in task.steps)} of {len(task.steps)}" if task.steps else ""
+        count = count or ("add steps" if over else "")
+        if count:
+            wide = metrics(SMALL).horizontalAdvance(count)
+            spot = QRectF(x - 7, middle - 11, wide + 14, 22)
+            on = self.hit(spot, open_steps)
+            c.box(spot, theme.chosen if on else None, 4, theme.rim)
+            x = c.text(x, middle, count, theme.ink if on else theme.soft, SMALL) + 16
         words = f"waiting on {task.waits_on}" if task.waits_on else task.note
         if not words and step and task.share():
             words = step.title
@@ -242,6 +302,12 @@ class Home(Surface):
                     c.p.fillRect(QRectF(x, y + LINE / 2, end - x, 1), theme.faint)
                 y += LINE
             y += 7
+
+
+def outside(above: int, below: int) -> str:
+    return ", ".join(
+        filter(None, (f"{above} above" if above else "", f"{below} more" if below else ""))
+    )
 
 
 def indent(handle: str) -> float:

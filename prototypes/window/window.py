@@ -52,7 +52,7 @@ class Window(Surface):
         """Up, down, or Enter on an empty line (0). What they move over depends on the view."""
         view = self.session.view
         if view == "Home" and by:
-            self.session.step_choice(by)
+            self.session.move_choice(by)
         elif view == "Runs":
             self.runs.arrow(by)
         elif view == "Notes" and by < 0:

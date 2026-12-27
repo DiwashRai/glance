@@ -7,8 +7,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from commands import Reading, read
-from desk import Desk, Item
+from commands import Reading, read, read_step
+from desk import Desk, Item, Task
 from look import DARK, LIGHT, Theme
 from PySide6.QtCore import QObject, Signal
 
@@ -39,6 +39,7 @@ class Session(QObject):
         self.desk = desk
         self.before: list[Desk] = []
         self.message, self.text, self.picked = "", "", 0
+        self.close_steps()
         self.reading: Reading | None = None
         self.zero = time.monotonic() - desk.moment
         self.changed.emit()
@@ -62,8 +63,12 @@ class Session(QObject):
         self.picked = item.id if item else 0
         self.type(self.text)
 
-    def step_choice(self, by: int) -> None:
+    def move_choice(self, by: int) -> None:
         """Down from nothing is the first row, and up from the first row is nothing again."""
+        task = self.breaking()
+        if task:
+            self.pick_step(max(-1, min(self.step + by, len(task.steps) - 1)))
+            return
         items = self.desk.items()
         at = next((i for i, item in enumerate(items) if item.id == self.picked), -1)
         to = min(at + by, len(items) - 1)
@@ -73,17 +78,29 @@ class Session(QObject):
         self.text = text
         if text:
             self.message = ""
-        self.reading = read(text, self.desk, self.chosen(), self.listed)
+        task = self.breaking()
+        if task:
+            self.step = min(self.step, len(task.steps) - 1)
+            self.reading = read_step(text, task, self.step)
+        else:
+            self.reading = read(text, self.desk, self.chosen(), self.listed)
         self.changed.emit()
 
     def enter(self) -> None:
         """Do what the reading says. A line that can't be done stays, to be put right."""
+        if self.breaking() and not self.reading:
+            self.stop_breaking()
+            return
         chosen = self.chosen()
         made = self.reading or (read("switch", self.desk, chosen) if chosen else None)
-        if not made or not (made.act or made.go or made.note or made.undo):
+        if not made or not made.works():
             return
-        self.type("")
-        if made.undo:
+        if made.step and self.breaking() and self.step >= 0:
+            self.step = made.step_at  # the next one goes under this one
+        self.text = ""
+        if made.open:
+            self.break_down(made.open)
+        elif made.undo:
             self.undo()
         elif made.note:
             self.jot(made.note)
@@ -108,12 +125,53 @@ class Session(QObject):
             self.message = "Nothing to undo"
         self.choose(self.chosen())
 
+    # Breaking a task down: the line takes one step after another until I say that's all
+
+    def close_steps(self) -> None:
+        self.unfolded, self.step = 0, -1  # the task that's open, and the step picked in it
+
+    def breaking(self) -> Task | None:
+        desk = self.desk
+        tasks = [*([desk.active] if desk.active else []), *desk.queue]
+        return next((task for task in tasks if task.id == self.unfolded), None)
+
+    def break_down(self, task: Task, step: int = -1) -> None:
+        self.unfolded, self.step, self.picked = task.id, step, task.id
+        self.message = ""
+        self.type(self.text)
+
+    def stop_breaking(self) -> None:
+        self.close_steps()
+        self.message = ""
+        self.type("")
+
+    def pick_step(self, step: int) -> None:
+        self.step = step
+        self.type(self.text)
+
+    def tick_step(self, task: Task, at: int) -> None:
+        step = task.steps[at]
+        said = "Step open again" if step.done else "Step done"
+        self.act(said, lambda: setattr(step, "done", not step.done))
+
+    def drop_step(self) -> None:
+        task, at = self.breaking(), self.step
+        if task and at >= 0:
+            self.act("Step dropped", lambda: task.steps.pop(at))
+
+    def shift_step(self, by: int) -> None:
+        task, at = self.breaking(), self.step
+        if task and at >= 0 and 0 <= at + by < len(task.steps):
+            self.step = at + by
+            self.act("Step moved", lambda: task.steps.insert(at + by, task.steps.pop(at)))
+
     # The views
 
     def show(self, view: str) -> None:
         if view != self.view:
             self.list_notes()
         self.view, self.message, self.run = view, "", 0
+        self.close_steps()
         if view == "Notes":
             if self.note not in self.listed:
                 self.note = next(iter(self.listed), "")

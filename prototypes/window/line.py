@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from canvas import Canvas, Surface
 from commands import Reading
+from desk import Task
 from look import BODY, INSET, NEXT, SMALL, font, metrics
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QKeyEvent, QPalette, QResizeEvent
 from PySide6.QtWidgets import QLineEdit, QWidget
 from session import Session
 
+ALT = Qt.KeyboardModifier.AltModifier
 CTRL = Qt.KeyboardModifier.ControlModifier
 FIELD = 48
 LEFT = INSET + 22
@@ -24,10 +26,19 @@ PICKED = (
     ("done", ""),
     ("top", ""),
     ("by fri", ""),
-    ("step …", ""),
     ("drop", ""),
+    ("→", "steps"),
 )
 DUE = (("↵", "start it"), ("done", ""), ("to mon", "moves it"), ("drop", ""))
+
+BREAKING = (("↵", "that's all"), ("↑ ↓", "pick a step"), ("Ctrl Z", "undo"))
+STEP = (
+    ("Space", "tick it"),
+    ("Del", "drop it"),
+    ("Alt ↑ ↓", "move it"),
+    ("type", "add one below"),
+    ("↵", "that's all"),
+)
 
 
 class Line(Surface):
@@ -73,6 +84,8 @@ class Line(Surface):
         if not isinstance(event, QKeyEvent) or event.type() != QEvent.Type.KeyPress:
             return False
         key, typed = event.key(), bool(self.field.text())
+        if self.step_key(event, typed):
+            return True
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self.session.enter() if typed or self.session.view == "Home" else self.arrow.emit(0)
         elif key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
@@ -83,6 +96,29 @@ class Line(Surface):
             self.session.choose(None)
         elif key == Qt.Key.Key_Z and not typed and event.modifiers() == CTRL:
             self.session.undo()
+        else:
+            return False
+        return True
+
+    def step_key(self, event: QKeyEvent, typed: bool) -> bool:
+        """The keys that open a task's steps, and work on them once it's open."""
+        session, key = self.session, event.key()
+        task = session.breaking()
+        if task and event.modifiers() & ALT and key in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+            session.shift_step(1 if key == Qt.Key.Key_Down else -1)
+        elif typed or session.view != "Home":
+            return False
+        elif not task:
+            item = session.chosen() or session.desk.active
+            if key != Qt.Key.Key_Right or not isinstance(item, Task):
+                return False
+            session.break_down(item)
+        elif key in (Qt.Key.Key_Left, Qt.Key.Key_Escape):
+            session.stop_breaking()
+        elif key == Qt.Key.Key_Space and session.step >= 0:
+            session.tick_step(task, session.step)
+        elif key == Qt.Key.Key_Delete:
+            session.drop_step()
         else:
             return False
         return True
@@ -104,7 +140,9 @@ class Line(Surface):
         self.answer(c, made, FIELD + 10)
 
     def asks(self) -> str:
-        chosen = self.session.chosen()
+        task, chosen = self.session.breaking(), self.session.chosen()
+        if task:
+            return f"{'Next' if task.steps else 'First'} step for “{task.title}”"
         if chosen:
             return f"What about “{chosen.title}”?"
         away = "" if self.field.hasFocus() else "Ctrl K   "
@@ -125,10 +163,10 @@ class Line(Surface):
         """What Enter will do, else what it just did, else what there is to press."""
         theme, session, right = c.theme, self.session, self.width() - INSET
         if made:
-            works = bool(made.act or made.go or made.note or made.undo)
+            works = made.works()
             x = c.key(LEFT, y, "↵") + 8 if works else float(LEFT)
             c.text(x, y, made.says, theme.ink if works else theme.soft, BODY, room=right - x)
-        elif session.message:
+        elif session.message and not session.breaking():
             x = c.text(LEFT, y, session.message, theme.soft, BODY, room=right - LEFT - 130)
             if session.before and session.message != "Undone":
                 spot = QRectF(x + 10, y - 13, 100, 26)
@@ -140,6 +178,8 @@ class Line(Surface):
             hints = HINTS[session.view]
             if item:
                 hints = DUE if item in session.desk.deadlines else PICKED
+            if session.breaking():
+                hints = STEP if session.step >= 0 else BREAKING
             x = float(LEFT)
             for word, name in hints:
                 x = c.key(x, y, word) + 6

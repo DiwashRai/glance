@@ -26,6 +26,12 @@ class Reading:
     go: str = ""  # a view to open
     note: str = ""  # a line for the scratch note
     undo: bool = False
+    open: Task | None = None  # a task to break into steps
+    step: str = ""  # a step that isn't in the target yet
+    step_at: int = 0  # where it would go
+
+    def works(self) -> bool:
+        return bool(self.act or self.go or self.note or self.undo or self.open)
 
 
 VERBS: tuple[tuple[str, str], ...] = (
@@ -38,6 +44,7 @@ VERBS: tuple[tuple[str, str], ...] = (
     ("drop", r"drop|rm|remove|delete"),
     ("move", r"move|push"),
     ("top", r"top"),
+    ("steps", r"steps(?: for)?|break down|split"),
     ("step", r"step"),
     ("note", r"note"),
     ("run", r"run"),
@@ -271,8 +278,43 @@ def step(asked: Asked) -> Reading:
         return Reading("Only tasks have steps" if task else "Nothing is active")
     if not words:
         return Reading("What is the step?", target=task)
-    add = lambda: task.steps.append(Step(words))  # noqa: E731
-    return Reading(f"Adds a step to “{task.title}”: {words}", add, "Step added", task)
+    return add_step(task, words, len(task.steps))
+
+
+def add_step(task: Task, words: str, at: int) -> Reading:
+    add = lambda: task.steps.insert(at, Step(words))  # noqa: E731
+    says = f"Adds step {at + 1} to “{task.title}”: {words}"
+    return Reading(says, add, "Step added", task, step=words, step_at=at)
+
+
+def steps(asked: Asked) -> Reading | None:
+    item = asked.about()
+    if item is None or isinstance(item, Reading):
+        return item
+    if isinstance(item, Deadline):
+        return Reading("Only tasks have steps", target=item)
+    return Reading(f"Opens “{item.title}” to break it down", target=item, open=item)
+
+
+def read_step(text: str, task: Task, picked: int) -> Reading | None:
+    """While a task is open to be broken down, each line is a step. It goes under the picked one,
+    or at the end. Only `done`, `drop` and `undo` on their own still mean what they always do."""
+    words = " ".join(text.split())
+    if not words:
+        return None
+    word, whole = words.lower(), ((0, len(words)),)
+    if word == "undo":
+        return Reading("Undoes the last change", undo=True, words=whole)
+    if word in ("done", "drop"):
+        step = task.steps[picked] if picked >= 0 else task.current()
+        if not step:
+            return Reading("Every step is done", target=task, words=whole)
+        if word == "done":
+            act = lambda: setattr(step, "done", True)  # noqa: E731
+            return Reading(f"Ticks “{step.title}”", act, "Step done", task, words=whole)
+        act = lambda: task.steps.remove(step)  # noqa: E731
+        return Reading(f"Drops the step “{step.title}”", act, "Step dropped", task, words=whole)
+    return add_step(task, words, picked + 1 if picked >= 0 else len(task.steps))
 
 
 def skip(asked: Asked) -> Reading | None:
@@ -362,6 +404,7 @@ READERS: dict[str, Callable[[Asked], Reading | None]] = {
     "drop": drop,
     "move": move,
     "top": move,
+    "steps": steps,
     "step": step,
     "note": note,
     "run": run,
@@ -382,6 +425,7 @@ HELP: tuple[Group, ...] = (
             ("spec agreed next tue", "a deadline next week"),
             ("note ask Sam about retries", "a line in scratch.md"),
             ("step send it to Sam", "a step in the active task"),
+            ("steps 3", "break row 3 down, one step a line"),
         ),
     ),
     (
