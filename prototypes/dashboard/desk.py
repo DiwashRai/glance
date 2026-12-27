@@ -5,10 +5,9 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-DAYS = ("Mon 4", "Tue 5", "Wed 6", "Thu 7", "Fri 8", "Sat 9", "Sun 10")
-TODAY = 2
+NAMES = ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+DAYS = tuple(f"{NAMES[n % 7]} {n + 4}" for n in range(21))  # this week and the two after
 RUN = 12  # seconds a pretend command takes
-NOW = 10 * 60 + 42  # the pretend time
 COMMANDS = ("Build and test here", "Run the slow tests", "Refresh the test data")
 STALE = 5  # working days parked before it's worth a colour
 
@@ -24,23 +23,12 @@ class Task:
 
 
 @dataclass
-class Goal:
-    title: str
-    worked: set[int]  # the days of this week it moved forward
-
-
-@dataclass
 class DayGoal:
+    """Something that should be true by the end of a day."""
+
     title: str
     day: int
     done: bool = False
-
-
-@dataclass
-class Meeting:
-    at: int  # minutes since midnight
-    length: int
-    title: str
 
 
 @dataclass
@@ -64,10 +52,9 @@ class Watch:
 class Desk:
     active: Task | None
     parked: list[Task]
-    focus: list[Goal]
     goals: list[DayGoal]
-    meetings: list[Meeting]
     watches: list[Watch]
+    today: int = 2
     minutes: int = 25
     ends: float = 0  # when the timer runs out; 0 when there's none
 
@@ -119,12 +106,6 @@ def sample() -> Desk:
             Task("Do code review for Priya", note="waiting on her changes", waiting=True, days=3),
             Task("Prep demo notes", days=0),
         ],
-        focus=[
-            Goal("Ship the login rework", {0, 1, 2}),
-            Goal("Fix the vulnerabilities", {0}),
-            Goal("Move the build to the new runner", {1, 2}),
-            Goal("Get faster at reviews", set()),
-        ],
         goals=[
             DayGoal("Spec 11345 agreed", 0, done=True),
             DayGoal("Test data sorted with Tom", 1),
@@ -133,12 +114,6 @@ def sample() -> Desk:
             DayGoal("Login rework merged", 4),
             DayGoal("Book the dentist", 5),
         ],
-        meetings=[
-            Meeting(10 * 60, 15, "Standup"),
-            Meeting(11 * 60, 30, "Catch up with Sam"),
-            Meeting(14 * 60, 60, "Login rework review"),
-            Meeting(16 * 60 + 30, 30, "1:1"),
-        ],
         watches=[
             Watch("PR 415 checks", "2 tests failed", 1, "failed", 9),
             Watch("Build 11290", "integration tests", 0.6, minutes=6),
@@ -146,3 +121,16 @@ def sample() -> Desk:
             Watch("Deploy to staging", "", 1, "passed", 4),
         ],
     )
+
+
+def friday() -> Desk:
+    """The same week two days on, with next week's deadlines partly known."""
+    desk = sample()
+    desk.today = 4
+    desk.goals[2].done = desk.goals[3].done = True
+    desk.goals += [
+        DayGoal("Config migration finished", 8),
+        DayGoal("Spec 11402 agreed", 9),
+        DayGoal("Vulnerability fixes released", 11),
+    ]
+    return desk

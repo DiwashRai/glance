@@ -1,13 +1,15 @@
-"""The Ctrl+Space dashboard in ten arrangements, to click through. A throwaway: nothing
-in `app` uses it.
+"""The Ctrl+Space dashboard as a main view with a side panel, to click through. A throwaway:
+nothing in `app` uses it.
 
     uv run prototypes/dashboard/main.py
 
 It opens a pretend desktop, so it runs beside the real glance. The tasks are made up, and the notes
 are samples in your temp folder. The keys are listed on the pretend taskbar.
 
-`--shots <folder>` saves a picture of each and quits. To change an arrangement, or add one, edit
-`VARIATIONS`.
+The main view holds what is worth seeing on every opening. The side panel holds what is fetched now
+and then: notes, and what is running. `DESIGNS` lists the ways of showing the deadlines ahead.
+
+`--shots <folder>` saves a picture of each and quits.
 """
 
 from __future__ import annotations
@@ -20,20 +22,7 @@ from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
-from desk import (
-    COMMANDS,
-    DAYS,
-    NOW,
-    STALE,
-    TODAY,
-    DayGoal,
-    Desk,
-    Goal,
-    Meeting,
-    Task,
-    Watch,
-    sample,
-)
+from desk import COMMANDS, DAYS, STALE, DayGoal, Desk, Task, Watch, friday, sample
 from divide import Node, Part, Placed, Side, Stack, divide, tall
 from look import THEMES, Theme, font
 from PySide6.QtCore import QEvent, QPointF, QRectF, QSaveFile, Qt, QTimer
@@ -60,8 +49,10 @@ from PySide6.QtWidgets import QApplication, QMenu, QPlainTextEdit, QWidget
 BAR = 48  # the pretend taskbar
 ROW = 34
 PAD = 20
+MAIN = 760.0  # wide
 MEDIUM, BOLD = QFont.Weight.Medium, QFont.Weight.DemiBold
 RIGHT = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+WRAP = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop | Qt.TextFlag.TextWordWrap
 type Draw = Callable[[QPainter, QRectF], None]
 LEFT = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
 
@@ -89,24 +80,17 @@ class Row:
     mark: Callable[[QPainter, QPointF], None] | None = None
     side: Callable[[QPainter, QRectF], None] = nothing
     side_wide: float = 72
-    clock: str = ""
     note: str = ""
     note_colour: QColor | None = None
     weight: QFont.Weight = QFont.Weight.Normal
-    struck: bool = False
     act: Callable[[], None] | None = None
     tip: str = ""
 
 
 @dataclass(frozen=True)
-class Variation:
+class Design:
     name: str
     arrange: Callable[[Board], Node]
-    wide: float = 1200
-    row: int = 34
-    close: bool = False  # a row's note sits beside its title, not under it
-    tiles: bool = False  # each part on its own tile, with no lines
-    docked: bool = False  # down the right edge of the screen
 
 
 class Marks(QSyntaxHighlighter):
@@ -140,12 +124,12 @@ class Board(QWidget):
         self.setMouseTracking(True)
         self.desk: Desk = sample()
         self.theme: Theme = THEMES[0]
-        self.look = VARIATIONS[0]
-        self.week = True
-        self.extras = False  # meetings, and what is running
+        self.design = DESIGNS[0]
+        self.side = False
         self.open = True
         self.spots: list[tuple[QRectF, str, Callable[[], None], str]] = []
         self.hovered = ""
+        self.sheets: list[QRectF] = []
         self.folder = notes_folder()
         self.note = "scratch"
         self.edit = QPlainTextEdit(self)
@@ -162,20 +146,20 @@ class Board(QWidget):
         self.show_note("scratch")
         for keys, act in (
             ("Ctrl+Space", self.toggle_open),
-            ("Ctrl+E", self.toggle_extras),
+            ("Ctrl+J", self.toggle_side),
+            ("Ctrl+D", self.next_day),
             ("Ctrl+T", self.next_theme),
-            ("Ctrl+W", self.toggle_week),
         ):
             QShortcut(QKeySequence(keys), self, act)
-        for n, look in enumerate(VARIATIONS):
-            QShortcut(QKeySequence(f"Ctrl+{(n + 1) % 10}"), self, partial(self.show_as, look))
+        for n, design in enumerate(DESIGNS, 1):
+            QShortcut(QKeySequence(f"Ctrl+{n}"), self, partial(self.show_as, design))
         self.refresh()
 
     # What a click or a key does
 
     def refresh(self) -> None:
         look = self.edit.palette()
-        look.setColor(QPalette.ColorRole.Base, self.tile() if self.look.tiles else self.theme.page)
+        look.setColor(QPalette.ColorRole.Base, self.theme.page)
         look.setColor(QPalette.ColorRole.Text, self.theme.soft)
         look.setColor(QPalette.ColorRole.Highlight, self.theme.line)
         look.setColor(QPalette.ColorRole.HighlightedText, self.theme.ink)
@@ -186,8 +170,8 @@ class Board(QWidget):
             self.marks.rehighlight()
             if not waiting:  # only colours changed, so there's nothing to save
                 self.saver.stop()
-        self.edit.setVisible(self.open)
-        for part, room in self.places()[1].parts:
+        self.edit.setVisible(self.open and self.side)
+        for part, room in self.places().parts:
             if part.grows:  # only the scratchpad does
                 self.edit.setGeometry(room.adjusted(PAD, 48, -PAD, -12).toRect())
         self.update()
@@ -196,16 +180,19 @@ class Board(QWidget):
         self.open = not self.open
         self.refresh()
 
-    def show_as(self, look: Variation) -> None:
-        self.look = look
+    def show_as(self, design: Design) -> None:
+        self.design = design
         self.refresh()
 
-    def toggle_week(self) -> None:
-        self.week = not self.week
+    def toggle_side(self) -> None:
+        """Opening it puts the cursor in the notes, so one key is enough to jot something down."""
+        self.side = not self.side
         self.refresh()
+        if self.side:
+            self.edit.setFocus()
 
-    def toggle_extras(self) -> None:
-        self.extras = not self.extras
+    def next_day(self) -> None:
+        self.desk = sample() if self.desk.today == 4 else friday()
         self.refresh()
 
     def next_theme(self) -> None:
@@ -238,64 +225,38 @@ class Board(QWidget):
 
     # Where things go
 
-    def places(self) -> tuple[QRectF, Placed]:
-        """The whole dialog, and each part of it. It is as tall as it needs to be, within limits."""
-        node, wide = self.look.arrange(self), self.look.wide
-        if self.look.docked:
-            whole = QRectF(self.width() - wide - 12, 12, wide, self.height() - BAR - 24)
-        else:
-            high = max(360.0, min(self.height() - BAR - 68, tall(node)))
-            whole = QRectF((self.width() - wide) / 2, 44, wide, high)
-        return whole, divide(node, whole, PAD, Placed())
+    def places(self) -> Placed:
+        """The main view never moves. The side panel opens in the space beside it."""
+        node = self.design.arrange(self)
+        room = self.height() - BAR - 68.0
+        main = QRectF((self.width() - MAIN) / 2, 44, MAIN, min(room, tall(node)))
+        placed = divide(node, main, PAD, Placed())
+        self.sheets = [main]
+        if self.side:
+            wide = min(440.0, self.width() - main.right() - 20)
+            side = Stack((self.running_part(), Part(self.tabs, 260, gives=False, grows=True)), True)
+            high = min(room, max(main.height(), tall(side)))
+            sheet = QRectF(main.right() + 8, main.top(), wide, high)
+            self.sheets.append(sheet)
+            divide(side, sheet, PAD, placed)
+        return placed
 
-    # What an arrangement is made of. Each part's height is what it takes to show everything
+    # What the main view is made of. Each part's height is what it takes to show everything
 
     def list_part(self, draw: Draw, rows: list[Row]) -> Part:
         return Part(draw, 42 + sum(self.row_height(row) for row in rows) + 14)
 
     def row_height(self, row: Row) -> float:
-        return self.look.row + (13 if row.note and not self.look.close else 0)
+        return ROW + (13 if row.note else 0)
 
     def now_part(self) -> Part:
-        return Part(self.now, 76, gives=False)
-
-    def now_line_part(self) -> Part:
-        return Part(self.now_line, 48, gives=False)
+        return Part(self.now, 48, gives=False)
 
     def parked_part(self) -> Part:
         return self.list_part(self.parked, self.parked_rows())
 
-    def tasks_part(self) -> Part:
-        return self.list_part(self.tasks, self.task_rows())
-
-    def focus_part(self) -> Part:
-        return self.list_part(self.focus, self.focus_rows())
-
-    def note_part(self, high: float = 230) -> Part:
-        return Part(self.tabs, high, gives=False, grows=True)
-
-    def week_part(self) -> Part:
-        return Part(self.days, 50 + 24 * self.most_goals() + 8, gives=False)
-
-    def week_list_part(self) -> Part:
-        high = 42 + sum(self.day_height(day) for day in self.days_listed()) + 8
-        return Part(self.day_list, high, gives=False)
-
-    def days_listed(self) -> list[int]:
-        """Only today when the rail also has meetings and builds, since there's no room for both."""
-        crowded = self.look.docked and self.extras
-        return list(range(7)) if self.week and not crowded else [TODAY]
-
-    def grid_part(self) -> Part:
-        high = 44 + 24 * self.most_goals() + 16 + 30 * len(self.desk.focus) + 10
-        return Part(self.grid, high, gives=False)
-
-    def meetings_parts(self) -> tuple[Part, ...]:
-        shown = self.extras and self.desk.meetings
-        return (self.list_part(self.meetings, self.meeting_rows()),) if shown else ()
-
-    def running_parts(self) -> tuple[Part, ...]:
-        return (self.list_part(self.running, self.running_rows()),) if self.extras else ()
+    def running_part(self) -> Part:
+        return self.list_part(self.running, self.running_rows())
 
     # Painting
 
@@ -305,30 +266,16 @@ class Board(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.desktop(painter)
         if self.open:
-            whole, placed = self.places()
+            placed = self.places()
             painter.fillRect(QRectF(0, 0, self.width(), self.height() - BAR), QColor(0, 0, 0, 110))
             painter.setPen(QPen(self.theme.line, 1))
             painter.setBrush(self.theme.page)
-            painter.drawRoundedRect(
-                whole.adjusted(-4, -4, 4, 4) if self.look.tiles else whole, 12, 12
-            )
-            if self.look.tiles:
-                painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(self.tile())
-                for _, room in placed.parts:
-                    painter.drawRoundedRect(room.adjusted(4, 4, -4, -4), 8, 8)
-            else:
-                painter.drawLines(placed.lines)
+            for sheet in self.sheets:
+                painter.drawRoundedRect(sheet, 12, 12)
+            painter.drawLines(placed.lines)
             for part, room in placed.parts:
                 part.draw(painter, room)
         painter.end()
-
-    def tile(self) -> QColor:
-        """Half way from the page to a lit row, so a lit row still shows on it."""
-        a, b = self.theme.page, self.theme.hover
-        return QColor(
-            (a.red() + b.red()) // 2, (a.green() + b.green()) // 2, (a.blue() + b.blue()) // 2
-        )
 
     def text(
         self,
@@ -383,34 +330,41 @@ class Board(QWidget):
             painter.drawPie(box, 90 * 16, -int(share * 360 * 16))
 
     def now(self, painter: QPainter, place: QRectF) -> None:
-        """Two lines: the task, then its steps as a short bar with the one I'm on in words."""
+        """The task, its steps as a short bar with the one I'm on in words, and the timer."""
         look, task = self.theme, self.desk.active
-        x = place.left() + PAD
-        self.timer(painter, QRectF(place.right() - PAD - 116, place.top() + 12, 124, 28))
-        line = QRectF(x, place.top() + 12, place.width() - 2 * PAD - 140, 28)
-        if not task:
-            self.text(painter, line, "Nothing active", look.soft, 18, MEDIUM)
-            return
-        self.text(painter, line, task.title, look.ink, 18, BOLD)
-        self.steps(painter, task, QPointF(x, place.top() + 52), place.right() - PAD)
-
-    def now_line(self, painter: QPainter, place: QRectF) -> None:
-        """The same on one line."""
-        look, task = self.theme, self.desk.active
-        self.timer(painter, QRectF(place.right() - PAD - 116, place.top() + 10, 124, 28))
-        line = QRectF(place.left() + PAD, place.top(), place.width() / 2, place.height())
+        right = place.right() - PAD
+        self.timer(painter, QRectF(right - 116, place.top() + 10, 124, 28))
+        edge = self.handle(painter, QPointF(right - 124, place.center().y()))
+        line = QRectF(place.left() + PAD, place.top(), place.width() * 0.4, place.height())
         if not task:
             self.text(painter, line, "Nothing active", look.soft, 16, MEDIUM)
             return
         used = self.text(painter, line, task.title, look.ink, 16, BOLD)
-        at = QPointF(line.left() + used + 28, line.center().y())
-        self.steps(painter, task, at, place.right() - PAD - 140)
+        self.steps(painter, task, QPointF(line.left() + used + 24, line.center().y()), edge - 24)
+
+    def handle(self, painter: QPainter, at: QPointF) -> float:
+        """The way into the side panel. An orange dot if something failed, and a blue circle, as
+        full as the average, if anything is running. Which one it is can wait until it's open."""
+        going = [watch.share for watch in self.desk.watches if not watch.ended]
+        marks: list[tuple[float, QColor]] = []
+        if any(watch.ended == "failed" for watch in self.desk.watches):
+            marks.append((1.0, self.theme.alert))
+        if going:
+            marks.append((sum(going) / len(going), self.theme.now))
+        wide = 20.0 * len(marks) + 58
+        place = QRectF(at.x() - wide, at.y() - 14, wide, 28)
+        lit = self.spot(painter, place, "side", self.toggle_side, "Notes, and what is running")
+        for n, (share, colour) in enumerate(marks):
+            self.ring(painter, QPointF(place.left() + 14 + n * 20, at.y()), share, colour, 6)
+        colour = self.theme.ink if lit or self.side else self.theme.soft
+        self.text(painter, place.adjusted(0, 0, -8, 0), "Notes", colour, 14, align=RIGHT)
+        return place.left()
 
     def steps(self, painter: QPainter, task: Task, at: QPointF, right: float) -> None:
         look, x, y = self.theme, at.x(), at.y()
         if not task.steps:
             return
-        each, gap = 26.0, 3.0
+        each, gap = 22.0, 3.0
         words = task.steps[task.done] if task.done < len(task.steps) else "Every step is done"
         bar = len(task.steps) * (each + gap)
         used = min(QFontMetricsF(font(14)).horizontalAdvance(words), right - x - bar - 10)
@@ -444,14 +398,12 @@ class Board(QWidget):
 
     def rows(self, painter: QPainter, place: QRectF, rows: list[Row]) -> None:
         """What every list is made of. When they don't all fit it says how many are missing."""
-        look, y, high = self.theme, place.top() + 42, self.look.row
-        size = 13 if self.look.close else 14
+        look, y = self.theme, place.top() + 42
         for n, row in enumerate(rows):
             tall = self.row_height(row)
             spare = 0 if n == len(rows) - 1 else 24
-            lead = 26 if row.mark else 58 if row.clock else 0
             if y + tall + spare > place.bottom():
-                more = QRectF(place.left() + PAD + lead, y, 200, 24)
+                more = QRectF(place.left() + PAD + 26, y, 200, 24)
                 self.text(painter, more, f"and {len(rows) - n} more", look.faint, 13)
                 return
             box = QRectF(place.left() + PAD - 8, y, place.width() - 2 * PAD + 16, tall)
@@ -459,48 +411,20 @@ class Board(QWidget):
                 painter, box, row.key, row.act or self.update, row.tip
             )
             left, right = box.left() + 8, box.right() - 8
-            line = QRectF(left + lead, y, right - left - lead - row.side_wide, high)
+            line = QRectF(left + 26, y, right - left - 26 - row.side_wide, ROW)
             if row.mark:
                 row.mark(painter, QPointF(left + 8, line.center().y()))
-            elif row.clock:
-                clock = QRectF(left, y, 44, high)
-                self.text(painter, clock, row.clock, look.faint, size, align=RIGHT)
             colour = look.ink if lit else row.colour
-            used = self.text(painter, line, row.title, colour, size, row.weight, struck=row.struck)
+            self.text(painter, line, row.title, colour, 14, row.weight)
             if row.note:
-                beside = line.adjusted(used + 10, 0, 0, 0)
-                under = QRectF(line.left(), y + high - 10, right - line.left(), 18)
-                where = beside if self.look.close else under
-                self.text(painter, where, row.note, row.note_colour or look.faint, 13)
-            row.side(painter, QRectF(right - row.side_wide, y, row.side_wide, high))
+                under = QRectF(line.left(), y + ROW - 10, right - line.left(), 18)
+                self.text(painter, under, row.note, row.note_colour or look.faint, 13)
+            row.side(painter, QRectF(right - row.side_wide, y, row.side_wide, ROW))
             y += tall
 
     def parked(self, painter: QPainter, place: QRectF) -> None:
         self.heading(painter, place, "Parked")
         self.rows(painter, place, self.parked_rows())
-
-    def tasks(self, painter: QPainter, place: QRectF) -> None:
-        """The current task as the first row of the list, so it takes one row."""
-        self.heading(painter, place, "Tasks")
-        self.timer(painter, QRectF(place.right() - PAD - 116, place.top() + 10, 124, 28))
-        self.rows(painter, place, self.task_rows())
-
-    def task_rows(self) -> list[Row]:
-        look, task = self.theme, self.desk.active
-        if not task:
-            return self.parked_rows()
-        share = task.done / len(task.steps) if task.steps else 0
-        row = Row(
-            key="step",
-            title=task.title,
-            colour=look.ink,
-            weight=BOLD,
-            note=task.steps[task.done] if task.done < len(task.steps) else "",
-            note_colour=look.now,
-            mark=lambda painter, at: self.ring(painter, at, share, look.now, 7),
-            act=self.desk.step,
-        )
-        return [row, *self.parked_rows()]
 
     def parked_rows(self) -> list[Row]:
         look = self.theme
@@ -583,66 +507,6 @@ class Board(QWidget):
         self.clock.start()
         self.refresh()
 
-    def meetings(self, painter: QPainter, place: QRectF) -> None:
-        self.heading(painter, place, "Meetings")
-        self.rows(painter, place, self.meeting_rows())
-
-    def meeting_rows(self) -> list[Row]:
-        look = self.theme
-        following = next((m for m in self.desk.meetings if m.at > NOW), None)
-
-        def row(meeting: Meeting) -> Row:
-            on = meeting.at <= NOW < meeting.at + meeting.length
-            coming = meeting is following
-
-            def side(painter: QPainter, place: QRectF) -> None:
-                words = f"in {meeting.at - NOW} min" if coming else ""
-                self.text(painter, place, words, look.soft, 13, align=RIGHT)
-
-            return Row(
-                key=f"meeting {meeting.title}",
-                title=meeting.title,
-                colour=look.now if on else look.ink if coming else look.soft,
-                clock=f"{meeting.at // 60}:{meeting.at % 60:02}",
-                side=side,
-            )
-
-        return [row(m) for m in self.desk.meetings if m.at + m.length > NOW]
-
-    def focus(self, painter: QPainter, place: QRectF) -> None:
-        self.heading(painter, place, "Focus")
-        self.rows(painter, place, self.focus_rows())
-
-    def focus_rows(self) -> list[Row]:
-        size, gap = 10.0, 4.0
-        strip = 7 * size + 6 * gap
-
-        def row(goal: Goal) -> Row:
-            def side(painter: QPainter, place: QRectF) -> None:
-                for day in range(7):
-                    left = place.right() - strip + day * (size + gap)
-                    box = QRectF(left, place.center().y() - size / 2, size, size)
-                    self.worked(painter, box, goal, day)
-
-            return Row(f"focus {goal.title}", goal.title, self.theme.soft, None, side, strip + 16)
-
-        return [row(goal) for goal in self.desk.focus]
-
-    def worked(self, painter: QPainter, box: QRectF, goal: Goal, day: int) -> None:
-        """Filled if the goal moved forward that day, empty if not, a dot if it's still to come."""
-        look = self.theme
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(look.now if day == TODAY else look.faint)
-        if day in goal.worked:
-            painter.drawRoundedRect(box, 2.5, 2.5)
-        elif day > TODAY:
-            painter.setBrush(look.edge)
-            painter.drawEllipse(box.center(), 1.5, 1.5)
-        else:
-            painter.setPen(QPen(look.edge, 1.5))
-            painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(box, 2.5, 2.5)
-
     def tabs(self, painter: QPainter, place: QRectF) -> None:
         look, x = self.theme, place.left() + PAD
         names = sorted(p.stem for p in self.folder.glob("*.md") if p.is_file())
@@ -660,85 +524,118 @@ class Board(QWidget):
             self.text(painter, QRectF(x, tab.top(), wide + 2, 24), name, colour, 13)
             x += wide + 18
 
-    # The week. Open, every goal is in words. Closed, only today's are, the rest are circles
+    # Deadlines. They wrap instead of being cut, and days without any give up their room
 
     def goals_on(self, day: int) -> list[DayGoal]:
         return [goal for goal in self.desk.goals if goal.day == day]
 
-    def most_goals(self) -> int:
-        shown = range(7) if self.week else [TODAY]
-        return max(1, *(len(self.goals_on(day)) for day in shown), 1)
-
-    def day_height(self, day: int) -> float:
-        return 24 * max(1, len(self.goals_on(day))) + 5
+    def missed(self) -> list[DayGoal]:
+        return [goal for goal in self.desk.goals if goal.day < self.desk.today and not goal.done]
 
     def day_name(self, painter: QPainter, place: QRectF, day: int) -> None:
-        here = day == TODAY
+        here = day == self.desk.today
         colour = self.theme.now if here else self.theme.faint
         self.text(painter, place, DAYS[day], colour, 13, BOLD if here else QFont.Weight.Normal)
 
-    def day_goals(self, painter: QPainter, place: QRectF, day: int) -> None:
-        look, here = self.theme, day == TODAY
-        for n, goal in enumerate(self.goals_on(day)):
-            late = day < TODAY and not goal.done
-            shade = look.alert if late else look.faint if goal.done else look.soft
-            if not self.week and not here:
-                at = QPointF(place.left() + 6 + n * 17, place.top() + 12)
-                self.ring(painter, at, float(goal.done), shade, 5)
-                continue
-            line = QRectF(place.left(), place.top() + n * 24, place.width(), 24)
+    def goal_height(self, goal: DayGoal, wide: float) -> float:
+        room = QRectF(0, 0, wide - 20, 999)
+        words = QFontMetricsF(font(14)).boundingRect(room, int(WRAP), goal.title)
+        return words.height() + 7
 
-            def flip(goal: DayGoal = goal) -> None:
-                goal.done = not goal.done
+    def goal(self, painter: QPainter, goal: DayGoal, at: QPointF, wide: float) -> float:
+        """One deadline with its circle to tick. Returns its height."""
+        look, high = self.theme, self.goal_height(goal, wide)
+        late = goal.day < self.desk.today and not goal.done
+        here = goal.day == self.desk.today
+        shade = look.faint if goal.done else look.alert if late else look.ink if here else look.soft
+        place = QRectF(at.x(), at.y(), wide, high)
 
-            self.spot(painter, line.adjusted(-6, 0, 0, 0), f"goal {goal.title}", flip, goal.title)
-            if here:
-                shade = look.faint if goal.done else look.ink
-                self.ring(painter, line.topLeft() + QPointF(7, 12), goal.done, shade, 6)
-                line = line.adjusted(22, 0, 0, 0)
-            self.text(painter, line, goal.title, shade, 14, struck=goal.done)
+        def flip() -> None:
+            goal.done = not goal.done
 
-    def days(self, painter: QPainter, place: QRectF) -> None:
-        """Across the dialog, with today a little wider."""
-        x, y = place.left() + PAD, place.top() + 12
-        self.spot(painter, place.adjusted(8, 6, -8, -6), "week", self.toggle_week)
-        for day in range(7):
-            wide = (place.width() - 2 * PAD) * (1.6 if day == TODAY else 1) / 7.6
-            self.day_name(painter, QRectF(x, y, wide, 24), day)
-            self.day_goals(painter, QRectF(x, y + 28, wide - 10, 0), day)
-            x += wide
+        self.spot(painter, place.adjusted(-5, 0, -1, -1), f"goal {goal.title}", flip)
+        self.ring(painter, at + QPointF(6, 12), float(goal.done), shade, 5)
+        chosen = font(14)
+        chosen.setStrikeOut(goal.done)
+        painter.setFont(chosen)
+        painter.setPen(shade)
+        painter.drawText(place.adjusted(20, 3, 0, 0), int(WRAP), goal.title)
+        return high
 
-    def day_list(self, painter: QPainter, place: QRectF) -> None:
-        """A row for each day."""
-        self.heading(painter, place, "Week")
-        head = QRectF(place.left() + PAD - 8, place.top() + 12, 60, 24)
-        self.spot(painter, head, "week", self.toggle_week)
-        self.heading(painter, place, "Week")
-        x, y = place.left() + PAD, place.top() + 42
-        for day in self.days_listed():
-            self.day_name(painter, QRectF(x, y, 60, 24), day)
-            self.day_goals(painter, QRectF(x + 64, y, place.width() - 2 * PAD - 64, 0), day)
-            y += self.day_height(day)
+    def strip_widths(self, columns: list[list[DayGoal]], today: int, room: float) -> list[float]:
+        """A day with nothing due is only as wide as its name."""
+        shares = [
+            0.0 if not goals else 1.35 if n == today else 1.0 for n, goals in enumerate(columns)
+        ]
+        bare = 58.0
+        spare = room - bare * shares.count(0)
+        return [spare * share / (sum(shares) or 1) if share else bare for share in shares]
 
-    def grid(self, painter: QPainter, place: QRectF) -> None:
-        """The week's goals and the focus goals share the same seven columns."""
-        x, y = place.left() + PAD, place.top() + 12
-        names = 230.0
-        self.spot(painter, place.adjusted(8, 6, -8, -6), "week", self.toggle_week)
-        lower = y + 28 + 24 * self.most_goals() + 14
-        self.text(painter, QRectF(x, y, names, 24), "Week", self.theme.faint, 13)
-        for n, goal in enumerate(self.desk.focus):
-            line = QRectF(x, lower + n * 30, names - 12, 30)
-            self.text(painter, line, goal.title, self.theme.soft)
-        left = x + names
-        for day in range(7):
-            wide = (place.width() - 2 * PAD - names) * (1.7 if day == TODAY else 1) / 7.7
-            self.day_name(painter, QRectF(left, y, wide, 24), day)
-            self.day_goals(painter, QRectF(left, y + 28, wide - 8, 0), day)
-            for n, goal in enumerate(self.desk.focus):
-                bar = QRectF(left, lower + n * 30 + 10, wide - 8, 10)
-                self.worked(painter, bar, goal, day)
-            left += wide
+    def strip_part(self, columns: list[list[DayGoal]], first: int, widths: list[float]) -> Part:
+        """Seven days across, from `first`."""
+
+        def draw(painter: QPainter, place: QRectF) -> None:
+            x, y = place.left() + PAD, place.top() + 12
+            for n, goals in enumerate(columns):
+                self.day_name(painter, QRectF(x, y, widths[n], 24), first + n)
+                top = y + 28
+                for goal in goals:
+                    top += self.goal(painter, goal, QPointF(x, top), widths[n] - 10)
+                x += widths[n]
+
+        heights = [
+            sum(self.goal_height(goal, wide - 10) for goal in goals)
+            for goals, wide in zip(columns, widths, strict=True)
+        ]
+        return Part(draw, 12 + 28 + max(24.0, *heights) + 12, gives=False)
+
+    def weeks(self) -> tuple[Part, ...]:
+        """This week, and the next one once it has a deadline. Both share their column widths."""
+        one, two = ([self.goals_on(day) for day in range(n, n + 7)] for n in (0, 7))
+        shown = [one, two] if any(two) else [one]
+        both = [[goal for week in shown for goal in week[n]] for n in range(7)]
+        widths = self.strip_widths(both, self.desk.today, MAIN - 2 * PAD)
+        return tuple(self.strip_part(week, n * 7, widths) for n, week in enumerate(shown))
+
+    def seven_days(self) -> Part:
+        """From today on, whatever day it is. What was missed comes along, in orange."""
+        today = self.desk.today
+        columns = [self.goals_on(day) for day in range(today, today + 7)]
+        columns[0] = self.missed() + columns[0]
+        return self.strip_part(columns, today, self.strip_widths(columns, 0, MAIN - 2 * PAD))
+
+    def coming_up(self, wide: float) -> Part:
+        """Only the days with something due, down the page."""
+        today = self.desk.today
+        days = [
+            day for day in range(len(DAYS)) if day == today or self.goals_on(day) and day > today
+        ]
+        missed = {goal.day for goal in self.missed()}
+        days = sorted(missed) + days
+        room = wide - 2 * PAD - 60
+
+        def due(day: int) -> list[DayGoal]:
+            return [g for g in self.goals_on(day) if day >= today or not g.done]
+
+        def height(day: int) -> float:
+            return max(24.0, sum(self.goal_height(goal, room) for goal in due(day))) + 6
+
+        def draw(painter: QPainter, place: QRectF) -> None:
+            self.heading(painter, place, "Due")
+            x, y = place.left() + PAD, place.top() + 42
+            for n, day in enumerate(days):
+                if y + height(day) + (24 if n < len(days) - 1 else 0) > place.bottom():
+                    count = sum(len(due(later)) for later in days[n:])
+                    words = f"and {count} more"
+                    self.text(painter, QRectF(x + 60, y, room, 24), words, self.theme.faint, 13)
+                    return
+                self.day_name(painter, QRectF(x, y, 60, 24), day)
+                top = y
+                for goal in due(day):
+                    top += self.goal(painter, goal, QPointF(x + 60, top), room)
+                y += height(day)
+
+        return Part(draw, 42 + sum(map(height, days)) + 10)
 
     def desktop(self, painter: QPainter) -> None:
         """The pretend one, with the taskbar as glance would show it."""
@@ -754,9 +651,11 @@ class Board(QWidget):
         y = self.height() - BAR
         painter.fillRect(QRectF(0, y, self.width(), BAR), QColor("#1b1b1c"))
         ink, soft = QColor("#f2f2f2"), QColor("#a3a3a3")
-        name = self.theme.name
-        which = f"{VARIATIONS.index(self.look) + 1}. {self.look.name}"
-        keys = f"{which}   Ctrl+0 to 9   Ctrl+E Extras   Ctrl+W Week   Ctrl+T {name}   Ctrl+Space"
+        which = f"{DESIGNS.index(self.design) + 1}. {self.design.name}"
+        day = DAYS[self.desk.today].split()[0]
+        keys = (
+            f"{which}   Ctrl+1 to 3   Ctrl+J Side panel   Ctrl+D {day}   Ctrl+T {self.theme.name}"
+        )
         self.text(painter, QRectF(20, y, 680, BAR), keys, soft, 13)
         right = self.width() - 20.0
         self.text(
@@ -815,90 +714,23 @@ class Board(QWidget):
         self.refresh()
 
 
-def across(board: Board) -> Side:
-    """Three columns, the way most of them hold their lists."""
-    return Side(
-        (
-            board.parked_part(),
-            Stack((board.focus_part(), *board.meetings_parts())),
-            Stack((*board.running_parts(), board.note_part())),
-        ),
-        (410, 360, 430),
-    )
+def two_weeks(board: Board) -> Node:
+    return Stack((board.now_part(), board.parked_part(), *board.weeks()), ruled=True)
 
 
-def week_below(board: Board) -> Node:
-    return Stack((board.now_part(), across(board), board.week_part()), ruled=True)
+def next_seven_days(board: Board) -> Node:
+    return Stack((board.now_part(), board.parked_part(), board.seven_days()), ruled=True)
 
 
-def week_first(board: Board) -> Node:
-    return Stack((board.now_part(), board.week_part(), across(board)), ruled=True)
+def due_list(board: Board) -> Node:
+    lists = Side((board.parked_part(), board.coming_up(340)), (MAIN - 340, 340))
+    return Stack((board.now_part(), lists), ruled=True)
 
 
-def one_line(board: Board) -> Node:
-    return Stack((board.now_line_part(), across(board), board.week_part()), ruled=True)
-
-
-def in_the_list(board: Board) -> Node:
-    lists = Side(
-        (
-            board.tasks_part(),
-            Stack((board.focus_part(), *board.meetings_parts())),
-            Stack((*board.running_parts(), board.note_part())),
-        ),
-        (410, 360, 430),
-    )
-    return Stack((lists, board.week_part()), ruled=True)
-
-
-def week_column(board: Board) -> Node:
-    middle = Stack((board.focus_part(), *board.running_parts(), board.note_part()))
-    right = Stack((board.week_list_part(), *board.meetings_parts()))
-    lists = Side((board.parked_part(), middle, right), (400, 430, 370))
-    return Stack((board.now_line_part(), lists), ruled=True)
-
-
-def one_grid(board: Board) -> Node:
-    left = Stack((board.parked_part(), *board.meetings_parts()))
-    right = Stack((*board.running_parts(), board.note_part()))
-    lists = Side((left, right), (1, 1))
-    return Stack((board.now_line_part(), board.grid_part(), lists), ruled=True)
-
-
-def notes_first(board: Board) -> Node:
-    lists = Stack(
-        (board.parked_part(), board.focus_part(), *board.meetings_parts(), *board.running_parts())
-    )
-    middle = Side((board.note_part(), lists), (720, 480))
-    return Stack((board.now_line_part(), middle, board.week_part()), ruled=True)
-
-
-def rail(board: Board) -> Node:
-    return Stack(
-        (
-            board.now_part(),
-            board.week_list_part(),
-            board.parked_part(),
-            board.focus_part(),
-            *board.meetings_parts(),
-            *board.running_parts(),
-            board.note_part(140),
-        ),
-        ruled=True,
-    )
-
-
-VARIATIONS = (
-    Variation("Week below", week_below),
-    Variation("Week first", week_first),
-    Variation("One line", one_line),
-    Variation("In the list", in_the_list),
-    Variation("Week column", week_column),
-    Variation("One grid", one_grid),
-    Variation("Notes first", notes_first),
-    Variation("Compact", one_line, wide=1080, row=27, close=True),
-    Variation("Tiles", one_line, tiles=True),
-    Variation("Side rail", rail, wide=460, row=28, close=True, docked=True),
+DESIGNS = (
+    Design("Two weeks", two_weeks),
+    Design("Next seven days", next_seven_days),
+    Design("Due list", due_list),
 )
 
 
@@ -906,24 +738,25 @@ def take_shots(board: Board, folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
 
     def shots(kind: str) -> None:
-        for n, look in enumerate(VARIATIONS, 1):
-            board.show_as(look)
-            name = look.name.lower().replace(" ", "-")
-            board.grab().save(str(folder / f"{kind}{n:02}-{name}.png"))
+        for n, design in enumerate(DESIGNS, 1):
+            board.show_as(design)
+            name = design.name.lower().replace(" ", "-")
+            board.grab().save(str(folder / f"{n}-{name}-{kind}.png"))
 
-    board.toggle_timer()
-    board.desk.ends -= 7.3 * 60
-    shots("")
-    board.week = False
-    shots("closed-")
-    board.week = board.extras = True
-    shots("extras-")
-    board.desk.parked += [Task(f"Another parked task {n}", days=n) for n in range(1, 7)]
+    shots("wednesday")
+    board.desk = friday()
+    shots("friday")
+    board.toggle_side()
+    shots("side")
+    board.desk = sample()
+    board.desk.parked += [Task(f"Another parked task {n}", days=n) for n in range(1, 9)]
+    board.desk.goals += [
+        DayGoal(f"Another goal {n}", day) for n in range(3) for day in range(2, 12)
+    ]
     board.desk.watches += [Watch(f"PR {n} checks", "unit tests", 0.4, minutes=n) for n in range(5)]
-    board.desk.goals += [DayGoal(f"Another goal {n}", day) for n in range(2) for day in range(2, 4)]
-    shots("full-")
-    board.desk = Desk(None, [], board.desk.focus[:1], [], [], [])
-    shots("empty-")
+    shots("full")
+    board.desk = Desk(None, [], [], [])
+    shots("empty")
 
 
 def main() -> int:
