@@ -24,9 +24,9 @@ NOW, NEXT, BODY, SMALL, TINY = 19, 15, 13, 12, 11
 
 # Spacing. Everything sits on a 4 px step.
 INSET = 24  # a panel's edge to its text
-GUTTER = 80  # the column that names each group
+GUTTER = 80  # the column that names each group of runs
 ROW = 32
-BAR = 44  # the strip of actions along the bottom
+BAR = 80  # the command line along the bottom, and its answer
 HEAD = 64  # the strip along the top
 
 

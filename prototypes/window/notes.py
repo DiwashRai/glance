@@ -5,7 +5,6 @@ from __future__ import annotations
 import re
 
 from canvas import Canvas, Surface
-from desk import NUMBER
 from look import BODY, INSET, MEDIUM, NEXT, SEMI, SMALL, TINY, font, metrics
 from PySide6.QtCore import QEvent, QObject, QRectF, Qt, QTimer
 from PySide6.QtGui import (
@@ -89,6 +88,8 @@ class Notes(Surface):
         self.editor.document().contentsChanged.connect(self.typed)
         self.setFocusProxy(self.editor)
         session.note_opened.connect(self.read)
+        session.note_leaving.connect(self.save)
+        session.note_changed.connect(self.load)
         session.changed.connect(self.dress)
         self.dress()
 
@@ -104,6 +105,9 @@ class Notes(Surface):
 
     def read(self) -> None:
         self.save()
+        self.load()
+
+    def load(self) -> None:
         self.name = self.session.note
         path = self.session.notes / self.name
         text = path.read_bytes().decode("utf-8") if self.name and path.is_file() else ""
@@ -171,12 +175,7 @@ class Notes(Surface):
             c.text(INSET, 58, "Ctrl N starts one", theme.soft, BODY)
             return
         right = self.width() - INSET
-        x = c.text(INSET, 28, self.name, theme.faint, SMALL)
-        numbers = set(NUMBER.findall(self.name))
-        tasks = [t for t in session.desk.tasks if t.done_on is None]
-        task = next((t for t in tasks if numbers & set(NUMBER.findall(t.title))), None)
-        if task:
-            c.text(x + 16, 28, f"for “{task.title}”", theme.faint, SMALL)
+        c.text(INSET, 28, self.name, theme.faint, SMALL)
         wide = metrics(SMALL).horizontalAdvance("New note")
         cap = metrics(TINY).horizontalAdvance("Ctrl N") + 10
         spot = QRectF(right - wide - cap - 14, 14, wide + cap + 22, 28)

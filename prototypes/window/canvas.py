@@ -9,22 +9,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from look import REGULAR, SMALL, TINY, Theme, font, metrics
+from look import REGULAR, TINY, Theme, font, metrics
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QMouseEvent, QPainter, QPaintEvent, QPen
 from PySide6.QtWidgets import QWidget
 from session import Session
 
 Act = Callable[[], None]
-
-
-@dataclass(frozen=True)
-class Action:
-    """Something I can do now: its key, its name, and doing it."""
-
-    key: str
-    name: str
-    act: Act
 
 
 @dataclass(frozen=True)
@@ -156,7 +147,6 @@ class Surface(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         self.pointer = event.position()
-        self.setFocus()
         hit = self.under()
         if hit:
             hit.act()
@@ -167,34 +157,3 @@ class Surface(QWidget):
         hit = self.under()
         if hit and hit.twice:
             hit.twice()
-
-    def draw_actions(self, c: Canvas, area: QRectF, actions: list[Action]) -> None:
-        """The bottom strip: what the keys do here, and on the right what I just did."""
-        theme, middle = c.theme, area.center().y()
-        c.rule(area.left(), area.right(), area.top())
-        right = area.right() - 16
-        if self.session.message:
-            if self.session.can_undo():
-                wide = metrics(TINY).horizontalAdvance("Ctrl Z") + 10
-                spot = QRectF(right - wide - 48, middle - 14, wide + 54, 28)
-                if self.hit(spot, self.session.undo):
-                    c.box(spot, theme.hover)
-                c.key(right - wide, middle, "Ctrl Z")
-                right = c.text(right - wide - 6, middle, "Undo", theme.soft, SMALL, align=1)
-                right = spot.left() - 6
-            width = min(300.0, metrics(SMALL).horizontalAdvance(self.session.message))
-            c.text(right, middle, self.session.message, theme.faint, SMALL, room=300, align=1)
-            right -= width + 16
-        x = area.left() + 14
-        for action in actions:
-            cap = max(18.0, metrics(TINY).horizontalAdvance(action.key) + 10)
-            wide = cap + 6 + metrics(SMALL).horizontalAdvance(action.name) + 16
-            if x + wide > right:
-                break
-            spot = QRectF(x, middle - 14, wide, 28)
-            over = self.hit(spot, action.act)
-            if over:
-                c.box(spot, theme.hover)
-            end = c.key(x + 8, middle, action.key)
-            c.text(end + 6, middle, action.name, theme.ink if over else theme.soft, SMALL)
-            x += wide

@@ -1,16 +1,18 @@
-"""The window: a dim sidebar, and one raised panel with the open view in it."""
+"""The window: a dim sidebar, one raised panel with the open view, and the command line under it."""
 
 from __future__ import annotations
 
-from board import Board
 from canvas import Canvas, Surface
+from config import Config
+from home import Home
+from line import Line
+from look import BAR
 from notes import Notes
 from PySide6.QtCore import QRectF, Qt
 from PySide6.QtGui import QColor, QKeyEvent, QResizeEvent
 from PySide6.QtWidgets import QWidget
 from runs import Runs
 from session import VIEWS, Session
-from settings import Settings
 from sidebar import WIDTH, Sidebar
 
 SHADOW = 28
@@ -21,46 +23,46 @@ EDGE = 7  # how much of the sidebar's colour frames the panel
 class Window(Surface):
     def __init__(self, session: Session, parent: QWidget | None = None) -> None:
         super().__init__(session, parent)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.side = Sidebar(session, self)
-        self.board = Board(session, self)
+        self.home = Home(session, self)
         self.notes = Notes(session, self)
         self.runs = Runs(session, self)
-        self.settings = Settings(session, self)
-        self.shown = ""
-        session.changed.connect(self.follow)
-        self.follow()
-
-    def views(self) -> dict[str, QWidget]:
-        return {
-            "Work": self.board,
-            "Plan": self.board,
+        self.views: dict[str, QWidget] = {
+            "Home": self.home,
             "Notes": self.notes,
             "Runs": self.runs,
-            "Settings": self.settings,
+            "Config": Config(session, self),
         }
+        self.line = Line(session, self)
+        self.line.arrow.connect(self.arrow)
+        self.setFocusProxy(self.line)
+        session.opened.connect(self.follow)
+        self.follow()
 
     def follow(self) -> None:
-        """Show the view the session is on. Work always opens fresh, on what I'm doing."""
+        """Show the view the session is on. The command line has the keys, except in a note."""
         view = self.session.view
-        if view == self.shown:
-            return
-        if self.shown == "Notes":
+        if view != "Notes":
             self.notes.save()
-        self.shown = view
-        now = self.views()[view]
-        for widget in {self.board, self.notes, self.runs, self.settings}:
-            widget.setVisible(widget is now)
-        if now is self.board:
-            self.board.show_default()
-        (self if view == "Settings" else now).setFocus()
+        for name, widget in self.views.items():
+            widget.setVisible(name == view)
+        (self.notes if view == "Notes" and self.session.note else self.line).setFocus()
+
+    def arrow(self, by: int) -> None:
+        """Up, down, or Enter on an empty line (0). What they move over depends on the view."""
+        view = self.session.view
+        if view == "Home" and by:
+            self.session.step_choice(by)
+        elif view == "Runs":
+            self.runs.arrow(by)
+        elif view == "Notes" and by < 0:
+            self.notes.setFocus()
 
     def open(self) -> None:
-        self.session.message = ""
-        self.session.show("Work")
-        self.board.show_default()
+        """Always on Home, with nothing picked. A half-typed line is still there."""
+        self.session.picked = 0
         self.show()
-        self.board.setFocus()
+        self.session.show("Home")
 
     def close_window(self) -> None:
         self.notes.save()
@@ -72,38 +74,37 @@ class Window(Surface):
             shade = QColor(0, 0, 0, round(9 * (1 - i / SHADOW)) + 1)
             c.box(body.adjusted(-i, -i + 8, i, i + 8), shade, RADIUS + i)
         c.box(body.adjusted(-0.5, -0.5, 0.5, 0.5), c.theme.side, RADIUS, c.theme.line)
-        panel = QRectF(self.board.geometry()).adjusted(-0.5, -4.5, 0.5, 0.5)
-        c.box(panel, c.theme.page, 7, c.theme.line)
+        c.box(self.panel().adjusted(-0.5, -4.5, 0.5, 0.5), c.theme.page, 7, c.theme.line)
+
+    def panel(self) -> QRectF:
+        edge = SHADOW + EDGE
+        return QRectF(self.rect()).adjusted(SHADOW + WIDTH, edge + 4, -edge, -edge)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
         del event
-        body = self.rect().adjusted(SHADOW, SHADOW, -SHADOW, -SHADOW)
+        body, panel = self.rect().adjusted(SHADOW, SHADOW, -SHADOW, -SHADOW), self.panel()
         self.side.setGeometry(body.x(), body.y(), WIDTH, body.height())
-        panel = body.adjusted(WIDTH, EDGE + 4, -EDGE, -EDGE)
-        for widget in (self.board, self.notes, self.runs, self.settings):
-            widget.setGeometry(panel)
+        for widget in self.views.values():
+            widget.setGeometry(panel.adjusted(0, 0, 0, -BAR).toRect())
+        self.line.setGeometry(panel.adjusted(0, panel.height() - BAR, 0, 0).toRect())
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        """What works in every view. The views pass on the keys they don't use."""
+        """What works in every view. The widgets pass on the keys they don't use."""
         session, key = self.session, event.key()
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            if key == Qt.Key.Key_Z:
-                session.undo()
-            elif key == Qt.Key.Key_N:
-                session.add_note()
-            elif key == Qt.Key.Key_Comma:
-                session.show("Settings")
-            elif Qt.Key.Key_1 <= key <= Qt.Key.Key_4:
-                session.show(VIEWS[key - Qt.Key.Key_1])
+        if key == Qt.Key.Key_Escape:
+            if session.view == "Home":
+                session.closed.emit()
             else:
-                event.ignore()
-        elif key == Qt.Key.Key_Escape and session.view == "Work":
-            session.closed.emit()
-        elif key == Qt.Key.Key_Escape:
-            session.show("Work")
-        elif key == Qt.Key.Key_P:
-            session.show("Work" if session.view == "Plan" else "Plan")
-        elif key == Qt.Key.Key_T:
-            session.toggle_timer()
+                session.show("Home")
+        elif not event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            event.ignore()
+        elif key == Qt.Key.Key_K:
+            self.line.setFocus()
+        elif key == Qt.Key.Key_N:
+            session.add_note()
+        elif key == Qt.Key.Key_Comma:
+            session.show("Config")
+        elif Qt.Key.Key_1 <= key <= Qt.Key.Key_3:
+            session.show(VIEWS[key - Qt.Key.Key_1])
         else:
             event.ignore()

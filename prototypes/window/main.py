@@ -65,8 +65,8 @@ class Desktop(Surface):
         c.p.fillRect(QRectF(0, top, self.width(), TASKBAR), theme.side)
         c.rule(0, self.width(), top)
         middle = top + TASKBAR / 2
-        now = desk.active()
-        words = now.title if now else "Nothing started"
+        now = desk.active
+        words = now.title if now else "Nothing active"
         wide = metrics(BODY, MEDIUM).horizontalAdvance(words)
         spot = QRectF(INSET - 12, top + 6, wide + 44, TASKBAR - 12)
         if self.hit(spot, self.toggle):
@@ -74,7 +74,9 @@ class Desktop(Surface):
         c.dot(INSET + 4, middle, 3.5, theme.now if now else theme.edge)
         x = c.text(INSET + 18, middle, words, theme.ink if now else theme.faint, BODY, MEDIUM)
         if desk.timer_ends:
-            c.text(x + 24, middle, countdown(desk.seconds_left()), theme.now, BODY)
+            left = desk.seconds_left()
+            words = countdown(left) if left else "Time's up"
+            c.text(x + 24, middle, words, theme.now, BODY)
         x = c.text(
             self.width() - INSET,
             middle,
