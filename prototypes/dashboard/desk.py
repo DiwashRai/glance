@@ -5,8 +5,11 @@ from __future__ import annotations
 import time
 from dataclasses import dataclass, field
 
-DAYS = ("Mon 4", "Tue 5", "Wed 6", "Thu 7", "Fri 8")
+DAYS = ("Mon 4", "Tue 5", "Wed 6", "Thu 7", "Fri 8", "Sat 9", "Sun 10")
 TODAY = 2
+RUN = 12  # seconds a pretend command takes
+NOW = 10 * 60 + 42  # the pretend time
+COMMANDS = ("Build and test here", "Run the slow tests", "Refresh the test data")
 STALE = 5  # working days parked before it's worth a colour
 
 
@@ -34,11 +37,37 @@ class DayGoal:
 
 
 @dataclass
+class Meeting:
+    at: int  # minutes since midnight
+    length: int
+    title: str
+
+
+@dataclass
+class Watch:
+    """Something running elsewhere: a build, a PR's checks, or a command of my own."""
+
+    title: str
+    note: str = ""
+    share: float = 0  # how far along
+    ended: str = ""  # "" while it runs, then "passed" or "failed"
+    minutes: int = 0  # how long it has run, or ran
+    started: float = 0  # for one started here, which finishes by itself after RUN seconds
+
+    def tick(self) -> None:
+        if self.started and not self.ended:
+            self.share = min(1.0, (time.monotonic() - self.started) / RUN)
+            self.ended = "passed" if self.share >= 1 else ""
+
+
+@dataclass
 class Desk:
     active: Task | None
     parked: list[Task]
     focus: list[Goal]
     goals: list[DayGoal]
+    meetings: list[Meeting]
+    watches: list[Watch]
     minutes: int = 25
     ends: float = 0  # when the timer runs out; 0 when there's none
 
@@ -53,6 +82,9 @@ class Desk:
     def step(self) -> None:
         if self.active and self.active.done < len(self.active.steps):
             self.active.done += 1
+
+    def run(self, command: str) -> None:
+        self.watches.insert(0, Watch(command, "started here", started=time.monotonic()))
 
     def left(self) -> int:
         """Seconds left on the timer, 0 once it has run out."""
@@ -99,5 +131,18 @@ def sample() -> Desk:
             DayGoal("Spec 11402 out for review", 2),
             DayGoal("Demo 11345", 4),
             DayGoal("Login rework merged", 4),
+            DayGoal("Book the dentist", 5),
+        ],
+        meetings=[
+            Meeting(10 * 60, 15, "Standup"),
+            Meeting(11 * 60, 30, "Catch up with Sam"),
+            Meeting(14 * 60, 60, "Login rework review"),
+            Meeting(16 * 60 + 30, 30, "1:1"),
+        ],
+        watches=[
+            Watch("PR 415 checks", "2 tests failed", 1, "failed", 9),
+            Watch("Build 11290", "integration tests", 0.6, minutes=6),
+            Watch("Refresh the test data", "started here", 0.25, minutes=2),
+            Watch("Deploy to staging", "", 1, "passed", 4),
         ],
     )
