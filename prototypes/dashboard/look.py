@@ -4,7 +4,8 @@ Each theme is a base grey, how far text stands off it, and two signals. OKLCH is
 steps in its lightness look equal, so every grey keeps its place in the order in every theme.
 
 The rule for colour: grey for everything, `now` only for what is happening now, `alert` only for
-what needs me: it has waited too long, or it failed. With nothing like that there is no `alert` on the screen at all.
+what needs me: it has waited too long, or it failed. With nothing like that there is no `alert` on
+the screen at all.
 """
 
 from __future__ import annotations
