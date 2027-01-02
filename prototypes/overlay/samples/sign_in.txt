@@ -1,0 +1,64 @@
+"""Signing in: one attempt at a time, and a limit on how many there can be."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+
+import httpx
+
+from accounts.errors import LockedOut, TokenExpired
+from accounts.store import SessionStore
+
+log = logging.getLogger(__name__)
+
+MAX_ATTEMPTS = 3
+TOO_MANY = 429
+
+
+@dataclass
+class SignIn:
+    """A user's try at getting a session, from the first password to the last retry."""
+
+    user: str
+    device: str
+    store: SessionStore
+    attempts: int = 0
+    waits: list[float] = field(default_factory=list)
+
+    def run(self, client: httpx.Client, password: str) -> str:
+        for wait in self.backoff():
+            reply = client.post(
+                "/v2/session",
+                json={"user": self.user, "password": password, "device": self.device},
+            )
+            self.attempts += 1
+            if reply.status_code == TOO_MANY:
+                # The header wins over our own guess, when there is one
+                wait = float(reply.headers.get("Retry-After", wait))
+                log.info("asked to slow down, waiting %.1fs", wait)
+                self.waits.append(wait)
+                time.sleep(wait)
+                continue
+            if reply.status_code == 410:
+                raise TokenExpired(self.user)
+            reply.raise_for_status()
+            token = reply.json()["token"]
+            self.store.keep(self.user, self.device, token)
+            return token
+        raise LockedOut(self.user, self.attempts)
+
+    def backoff(self) -> Iterator[float]:
+        """Doubles each time, and gives up after MAX_ATTEMPTS."""
+        for attempt in range(MAX_ATTEMPTS):
+            yield 0.5 * 2**attempt
+
+
+def resume(store: SessionStore, user: str, device: str) -> str | None:
+    """The session this device had, if it's still good."""
+    kept = store.find(user, device)
+    if kept is None or kept.expires_at < time.time():
+        return None
+    return kept.token
